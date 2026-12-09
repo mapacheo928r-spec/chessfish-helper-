@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Mango Chess Assistant",
+  "version": "2.1.0",
+  "description": "Floating Stockfish panel for chess.com",
+  "permissions": [],
+  "host_permissions": [
+    "https://www.chess.com/*",
+    "https://cdn.jsdelivr.net/*",
+    "https://unpkg.com/*",
+    "https://cdnjs.cloudflare.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://www.chess.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["page.js"],
+      "matches": ["https://www.chess.com/*"]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "board_rect": [
+    221,
+    152,
+    480,
+    480
+  ],
+  "flipped": true,
+  "engine_path": "C:/Users/PAPIOCELL/Downloads/stockfish/stockfish-windows-x86-64-universal.exe",
+  "depth": 14,
+  "multipv": 2,
+  "my_color": "b",
+  "only_my_turn": true,
+  "poll_ms": 250,
+  "show_arrows": true,
+  "auto_move": false,
+  "logging": true,
+  "auto_align": true,
+  "humanize": true,
+  "human_rating": 1200
+}

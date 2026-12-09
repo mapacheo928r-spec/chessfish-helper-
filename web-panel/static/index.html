@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mango chess</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="bg"></div>
+  <main class="shell">
+    <header class="topbar card">
+      <div>
+        <div class="brand">mango chess</div>
+        <div class="sub">local stockfish panel. no extension. paste FEN or use bookmarklet + clipboard.</div>
+      </div>
+      <div class="top-actions">
+        <label class="chip"><input id="topmost-note" type="checkbox" checked disabled> floating window: use desktop app</label>
+        <span id="engine-status" class="status-pill">engine idle</span>
+      </div>
+    </header>
+
+    <section class="grid">
+      <div class="card board-card">
+        <div class="card-head">
+          <div class="card-title">board</div>
+          <div class="card-meta" id="turn-meta">waiting for fen</div>
+        </div>
+        <div class="board-wrap">
+          <svg id="board" viewBox="0 0 100 100" aria-label="chess board"></svg>
+        </div>
+        <div class="board-foot">
+          <div class="legend"><span class="dot g"></span>best <span class="dot a"></span>alt <span class="dot b"></span>alt</div>
+          <div id="fen-short" class="fen-short">fen: --</div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">analysis</div>
+            <div class="card-meta" id="side-meta">side: --</div>
+          </div>
+
+          <div class="eval-row">
+            <div class="evalbar"><div id="eval-fill"></div></div>
+            <div id="eval-text" class="eval-text">--</div>
+          </div>
+
+          <div class="best-box">
+            <div class="best-label">best move</div>
+            <div id="best-move" class="best-move">--</div>
+            <div id="best-meta" class="best-meta">load engine, paste fen, analyze</div>
+          </div>
+
+          <div id="lines" class="lines"></div>
+
+          <div class="controls">
+            <label class="control">
+              <span>depth <b id="depth-val">18</b></span>
+              <input id="depth" type="range" min="4" max="30" value="18">
+            </label>
+            <label class="control">
+              <span>lines <b id="multipv-val">3</b></span>
+              <input id="multipv" type="range" min="1" max="5" value="3">
+            </label>
+          </div>
+
+          <div class="toggles">
+            <label class="toggle"><input id="auto-clipboard" type="checkbox"> auto clipboard</label>
+            <label class="toggle"><input id="arrows" type="checkbox" checked> arrows</label>
+          </div>
+
+          <div class="actions">
+            <button id="analyze-btn" class="btn primary">analyze</button>
+            <button id="stop-btn" class="btn">stop</button>
+            <button id="copy-best-btn" class="btn">copy best</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">fen input</div>
+            <div class="card-meta" id="fen-status">manual</div>
+          </div>
+          <textarea id="fen-input" spellcheck="false" placeholder="paste FEN here"></textarea>
+          <div class="actions">
+            <button id="paste-fen-btn" class="btn">paste fen</button>
+            <button id="load-start-btn" class="btn">startpos</button>
+            <button id="copy-fen-btn" class="btn">copy fen</button>
+          </div>
+          <div class="hint">
+            on chess.com console: <code>copy(document.querySelector('wc-chess-board').game.getFEN())</code><br>
+            or drag the bookmarklet from <a href="/static/bookmarklet.txt" target="_blank">bookmarklet.txt</a> to your bookmarks bar and click it on chess.com.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+# python
+__pycache__/
+*.py[cod]
+
+# runtime artifacts: debug logs and learned piece templates are generated locally
+screen/debug-log-*.jsonl
+screen/templates.json
+screen/templates.json.bak
