@@ -1,113 +1,203 @@
-# mango chess
+# ♟️ Chess Fish Helper
 
-local chess assistant package. no cloud engine required for the desktop/web-local modes.
+**Asistente de ajedrez local que lee el tablero de tu pantalla y te muestra la mejor jugada.** Funciona sobre cualquier tablero visible en pantalla — chess.com, Roblox, lichess, etc. — sin extensiones de navegador, sin inyección de código, sin tocar la página.
 
-## what's inside
+Corre un motor **Stockfish** local en tu PC y dibuja una flecha con la mejor jugada encima del tablero, en una ventana transparente que puedes dejar abierta mientras juegas.
 
-| path | what | needs extension |
-|---|---|---|
-| `screen/` | **floating Windows screen overlay**: reads board pixels, draws best-move arrows on top | no |
-| `web-panel/` | local web panel + bookmarklet FEN grabber | no |
-| `desktop/mango_chess_window.py` | always-on-top tkinter FEN window | no |
-| `userscript/mango-chess.user.js` | Tampermonkey/Violentmonkey in-page overlay | yes |
-| `extension/` | unpacked MV3 extension in-page overlay | yes (unpacked) |
+---
 
-## debug logging
+## ✨ ¿Qué hace?
 
-every run writes a structured event log next to the screen module:
-`screen/debug-log-YYYYMMDD.jsonl` (one json object per line, session-tagged,
-rotated daily, old files auto-pruned after 14 days). events cover reads
-(`bad_read`, `unclean_wait`, `resync`, `board_commit`, `read_summary`
-with per-square score/margin stats), engine lifecycle
-(`engine_start`, `engine_exit`, `engine_bestmove`, `analyze_start`), arrows
-(`arrows_drawn`, `arrows_blocked`, `arrows_none`) and auto-move
-(`auto_click`, `auto_click_failed`). the `log` button in the panel opens the
-folder. if something misbehaves, send the matching day's log file (or paste
-the relevant lines) and the exact arrow/squares — that lets the app be
-fine-tuned from real data instead of guesses. disable with `"logging": false`
-in `screen/config.json`.
+| Función | Descripción |
+|---|---|
+| 🔍 **Lee el tablero de la pantalla** | Captura la pantalla con GDI (Windows), detecta el tablero automáticamente y reconoce cada pieza |
+| 🧠 **Motor Stockfish local** | Analiza la posición en tiempo real y calcula la mejor jugada — nada se sube a internet |
+| 🎯 **Flecha de la mejor jugada** | Dibuja una flecha verde sobre el tablero indicando el mejor movimiento |
+| 🤖 **Auto-jugada humanizada** | Opcional: mueve el ratón con curva Bézier, piensa como un humano y puede cometer errores según el nivel que elijas (1200 → 3500) |
+| ♟️ **Cualquier plataforma** | Funciona en cualquier tablero que se vea en pantalla — no depende del sitio web |
 
-## recommended when you don't want extensions: screen overlay
+---
 
-reads the board from screen pixels (GDI capture), classifies pieces by learned templates, tracks moves, runs local Stockfish, draws arrows in a click-through always-on-top window over the board.
+## 🖥️ Modo principal: Overlay de pantalla (recomendado)
+
+Es el modo sin extensiones. Lee los píxeles del tablero, corre Stockfish local y dibuja flechas encima.
+
+### Requisitos
+
+- **Windows** 10/11
+- **Python 3.10 o superior** (recomendado 3.11/3.12 — 3.14 tenía problemas con tkinter)
+- **Binario de Stockfish** descargado de https://stockfishchess.org/download/
+  - Elige la build para tu CPU, por ejemplo `stockfish-windows-x86-64-avx2.exe`
+  - Guarda la ruta del `.exe`, la necesitarás después
+
+### Cómo ejecutarlo
+
+Opción A — con el lanzador incluido:
 
 ```powershell
-cd C:\Users\PAPIOCELL\mango-chess
+git clone https://github.com/mapacheo928r-spec/chessfish-helper-.git
+cd chessfish-helper-
 .\run-screen-overlay.bat
 ```
 
-or:
+Opción B — directo con Python:
 
 ```powershell
-cd C:\Users\PAPIOCELL\mango-chess\screen
-python .\overlay.py
+cd screen
+python overlay.py
 ```
 
-setup:
-1. download Stockfish exe: https://stockfishchess.org/download/ (pick the build for your CPU, e.g. `avx2`).
-2. in mango overlay: `...` -> select `stockfish-windows-x86-64-avx2.exe` -> `start`.
-3. open chess.com (or any chess board) with the board at the **standard starting position**.
-4. `auto`: finds the board by itself (no dragging). use this first — it is the recommended path.
-5. `calibrate`: drag a box around the board. only needed if `auto` can't see the board (unusual layout). the box is auto-corrected to the real grid on the first capture either way.
-6. `learn pieces`: captures the start position and learns piece templates from it.
-7. set `w`/`b` to your side. picking `b` also flips the board (chess.com shows your own pieces at the bottom). keep `my turn` on. turn `auto` on only if you want the app to click the best move.
-8. `start live`: overlay reads screen, tracks moves, draws best-move arrow, and auto-clicks on your turn when `auto` is enabled.
+---
 
-controls:
-- `flipped`: board shown from black side. it follows the `w`/`b` selector — set your side and leave this alone.
-- `arrows`: toggle overlay arrows.
-- `my turn`: only show/play when it's your configured side to move.
-- `auto`: click the best move on screen (`SetCursorPos` + mouse events). keep chess.com drag/click legal mode compatible.
-- `w/b`: your side. `b` flips the read and sets you as black in one step.
-- `reset position`: clears tracked state if vision drifts.
-- `scan once`: single read/analyze.
+## 🚀 Configuración paso a paso (primera vez)
 
-limits:
-- works best on standard 2D piece themes with clear contrast. exotic 3D themes can need re-learning.
-- **playing black** needs the board flipped, because chess.com always shows your own pieces at the bottom. the app now derives this itself: at the start position it checks which colour sits on the bottom two rows, and flips the read if it is black (`white sits at the bottom` is the only correct orientation). a mirrored start position is still a *legal* board — one king per side, eight pawns, no pawn on the back rank — so the old validity check accepted it and the app kept `flipped=false`, read your black pieces as white and then waited for the opponent's turn all game. `picking w/b` now sets the orientation too, and a stale `my_color=b` with `flipped=false` is normalised at startup.
-- the board is located from its **nine-line grid signature** — a board is the only thing on a page with nine evenly spaced lines running edge to edge. this is why `auto` is reliable and why a rect that is a fraction of a square off is rejected instead of silently accepted: the old periodic checkerboard score could not tell a correct rect from one shifted by a third of a square, which is exactly the ~9% stretch that made whole ranks read as empty.
-- while live, if reads start failing the app re-locates the board itself (at most every 15 s) and reports `board recentred`. a jump larger than 12% of the board side is refused (`drift_rejected`) so it can never walk the overlay onto a chat column.
-- every position is validated before it reaches the engine: a FEN with the wrong number of pawns/kings, more than 32 pieces, a pawn on the back rank, or the side not to move in check is refused and the status line says `board unreadable (…) — press learn pieces`. stockfish exits with code 1 on such positions, which used to kill the engine mid-game.
-- unreadable squares become blockers for the engine, and those blockers are counted against the piece limits and the 32-piece cap. near the opening there is no spare capacity, so a doubtful square simply stays empty — the legality gate still refuses every arrow whose path crosses it. the first version always used pawns, so two doubtful squares on the second rank turned the start position into ten black pawns and stockfish exited on every read.
-- if the engine process dies it restarts automatically (forever, with backoff while live), and the watchdog restarts it if the handle is gone — `engine exited — restarting (n)` in the status line.
-- piece colour is decided by **chroma**, not brightness: chess.com's squares are green (saturation 28–67) while both piece sets are neutral (0–4), and the piece's body colour is the modal colour of its mask. the old brightness vote read a whole rank of white pawns as black, because on a light square a white piece is only ~20 levels brighter than the board while its outline is ~40 darker.
-- pieces are matched by **silhouette overlap**, not by signed luminance. the same piece on a light and on a dark square has a near-identical silhouette (measured IoU 0.94) but an inverted luminance vector, which is why white pieces on light squares used to match nothing.
-- move tracking is vision-based; on promotions/castling edge cases, hit `learn pieces` again from a known position or `reset position`.
-- arrows are only drawn for moves that are legal on the board the app sees (color, move shape, no blocked path). if the engine's suggestions are all blocked, the status line shows `suggestions blocked by visible board — reset position?` — press `reset position` and re-check the board is calibrated.
-- a square the scanner cannot name is treated as **occupied, not empty**: the engine sees a blocker there and every move whose path crosses it is refused. this is what stops arrows from passing through a piece that failed to read.
-- if a read contains unclassified squares the app waits for a clean read instead of guessing, so pieces can't silently disappear from (or ghosts appear in) the position.
-- piece classification is margin-gated: when two templates score nearly the same (e.g. K vs Q on busy themes) the square is marked unknown instead of guessed. if the meta line shows `weak` (lowest match margin < 0.10) or `N unk`, press `learn pieces` again from the starting position — the templates were likely captured under a different theme/contrast.
-- auto-move is blind screen clicking: it assumes the calibrated board is still in place and chess.com accepts click-click moves. if the board moves/resizes, press `auto` again.
-- chess.com detects assistance. account action is on you.
+Sigue estos pasos **en orden** la primera vez. Luego la app recuerda todo.
 
-## web panel (no extension, manual/bookmarklet FEN)
+1. **Abrir el tablero en pantalla** — un partida en chess.com, Roblox, lichess, lo que sea. Cuanto más grande el tablero en pantalla, mejor lee.
+2. **Seleccionar el motor** — en la app, en el campo de arriba pon la ruta a tu `stockfish.exe` (o usa el botón `...`). Pulsa **start**. Debe decir `engine ready`.
+3. **Detectar el tablero**
+   - Pulsa **auto**: busca el tablero solo. Es la vía recomendada, pruébala primero.
+   - Si no lo encuentra, pulsa **calibrate** y arrastra un recuadro alrededor del tablero.
+4. **Aprender las piezas** — pulsa **learn pieces**.
+   - Lo ideal es tener el tablero en la **posición inicial** (move 0), así aprende las 12 piezas de una.
+   - Si ya hay piezas movidas, entra en **modo libre**: te pregunta una por una qué pieza hay en cada casilla (por ejemplo `wP`, `bN`, `wQ`). Puedes dejar alguna vacía y aprenderla después.
+5. **Elegir tu color** — el selector `w`/`b`. Si juegas con negras, el tablero se voltea solo.
+6. **Ajustar opciones**:
+   - `my turn`: solo muestra flecha cuando es tu turno (recomendado)
+   - `arrows`: mostrar/ocultar flechas
+   - `auto`: **juega por ti** haciendo clic en pantalla (úsalo bajo tu responsabilidad)
+   - `human`: activa el modo humanizado (errores y tiempo de pensamiento realistas)
+   - `rating`: nivel simulado de 1200 a 3500 — a partir de 2800 el comportamiento es prácticamente motor puro
+7. **Pulsa start live** — ya está corriendo. La flecha aparece sobre el tablero en tu turno.
 
+---
+
+## 🎮 Controles de la interfaz
+
+| Botón / opción | Para qué sirve |
+|---|---|
+| `calibrate` | Arrastra un recuadro alrededor del tablero manualmente |
+| `auto` | Detecta el tablero automáticamente (recomendado, va primero) |
+| `learn pieces` | Aprende las piezas del tablero actual. Ideal en move 0; acepta modo libre si no |
+| `scan once` | Lee y analiza el tablero una sola vez (para probar) |
+| `start live` | Arranca el modo en vivo: lee, analiza y dibuja flechas |
+| `reset position` | Limpia el estado si la visión se desincroniza |
+| `log` | Abre la carpeta de logs (útil para reportar errores) |
+| `flipped` | Tablero visto desde el lado negro. Sigue al selector `w`/`b`, no lo toques a mano |
+| `arrows` | Activa/desactiva las flechas |
+| `my turn` | Solo muestra/juega cuando es el turno de tu color |
+| `auto` | Hace clic con la mejor jugada (mueve el ratón solo) |
+| `w / b` | Tu color. `b` también voltea el tablero |
+| `depth 10–20` | Profundidad de cálculo de Stockfish. Más alto = más fuerte y más lento |
+| `human / rating` | Modo humanizado y nivel simulado (1200 → 3500) |
+
+---
+
+## ⚙️ Cómo funciona por dentro
+
+### 1. Captura de pantalla (sin hooks, sin inyección)
+Usa llamadas GDI de Windows (`BitBlt`, `GetDIBits`) para capturar la región del tablero. **No injecta código en el navegador ni en el juego** — solo lee píxeles de la pantalla, igual que una captura.
+
+### 2. Detección del tablero
+Busca la **firma de rejilla de nueve líneas**: un tablero de ajedrez es lo único en una página con nueve líneas espaciadas uniformemente cruzando el tablero de lado a lado (ocho bordes de casilla + el marco exterior). Eso hace que `auto` sea fiable y que un rectángulo desalineado se rechace en vez de aceptarse en silencio.
+
+### 3. Reconocimiento de piezas
+- Cada casilla se samplea en una rejilla de 16×16 píxeles.
+- El color de la pieza se decide por **croma** (saturación), no por brillo: las casillas de chess.com son verdes (saturación 28–67) y las piezas son gris neutro (0–4). Así un peón blanco sobre casilla clara no se confunde.
+- La forma se identifica por **solapamiento de silueta** (IoU) contra plantillas aprendidas — el mismo peñón en casilla clara u oscura tiene una silueta casi idéntica, mientras que su vector de luminancia se invierte.
+
+### 4. Aprendizaje de plantillas
+`learn pieces` captura las piezas visibles y guarda sus siluetas en `screen/templates.json`. Así el reconocimiento se adapta al tema de tu tablero (incluidos temas 3D de Roblox).
+
+### 5. Seguimiento de jugadas
+Compara el tablero actual con el anterior para detectar qué pieza se movió, actualiza el turno, enroque, peón al paso y medio-movimiento. Construye el FEN válido antes de enviarlo al motor.
+
+### 6. Motor Stockfish
+Se lanza como proceso UCI local (`subprocess`) y se le envía el FEN con `go depth N`. Devuelve `bestmove` y líneas MultiPV. **El motor se reinicia solo si se cae.**
+
+### 7. Overlay
+Ventana de Tkinter `overrideredirect`, `topmost`, `transparentcolor`, click-through (`WS_EX_TRANSPARENT`) y excluida de la captura (`WDA_EXCLUDEFROMCAPTURE`) para que no se capture a sí misma.
+
+---
+
+## 🤖 Auto-jugada humanizada
+
+Con `auto` activado la app mueve el ratón y hace clic por ti. El módulo `screen/humanize.py` hace que no parezca un robot:
+
+- **Tiempo de pensamiento** variable por fase de la partida (apertura, medio juego, final), con pausas ocasionales.
+- **Curva Bézier** en el movimiento del ratón con jitter espacial y temblor, no línea recta a velocidad fija.
+- **Dudas**: a veces el ratón pasa por el centro del tablero antes de ir al destino.
+- **Inyección de errores**: según el `rating` elegido, a veces elige la 2ª o 3ª mejor jugada en vez de la mejor. A 2400 casi nunca falla; a 1200 fallaoften.
+- **Niveles disponibles**: 1200, 1500, 1800, 2000, 2200, 2400, 2600, 2800, 3000, 3200, **3500**. Por encima de 2800 la tasa de error es básicamente cero: es el motor puro.
+
+**Para fuerza bruta total** (motor puro, sin errores simulados): **desactiva `human`**. La flecha mostrará siempre la mejor jugada de Stockfish.
+
+---
+
+## ⚠️ Límites y notas
+
+- Funciona mejor con **temas de piezas 2D** de buen contraste. Los temas 3D exóticos pueden necesitar re-aprender las piezas (`learn pieces` de nuevo).
+- Si el tablero se mueve o redimensiona, pulsa `auto` otra vez.
+- El reconocimiento de jugada es por visión; en casos raros de promoción o enroque, pulsa `reset position` o `learn pieces` desde una posición conocida.
+- Si un cuadrado no se puede leer, se marca como **ocupado** (no vacío), y las flechas cuya ruta lo cruce se bloquean — así una flecha nunca atraviesa una pieza que falló al leer.
+- Los logs quedan en `screen/debug-log-YYYYMMDD.jsonl`. Si algo va mal, envía ese archivo con una descripción del problema.
+- **Importante**: chess.com detecta asistencia externa. El uso de la auto-jugada es bajo tu propia responsabilidad.
+
+---
+
+## 🧩 Otros modos incluidos
+
+Paquete completo con varias formas de usar el motor:
+
+| Carpeta | Qué es | ¿Extensión? |
+|---|---|---|
+| `screen/` | **Overlay de pantalla** (el principal, sin extensión) | No |
+| `web-panel/` | Panel web local + bookmarklet para sacar el FEN | No |
+| `desktop/` | Ventana flotante siempre visible para analizar FEN | No |
+| `userscript/` | Overlay dentro de la página con Tampermonkey/Violentmonkey | Sí |
+| `extension/` | Extensión desempaquetada MV3 para Chrome | Sí (unpacked) |
+
+### Panel web local
 ```powershell
-cd .\web-panel
-python .\server.py
+cd web-panel
+python server.py
 ```
+Abre `http://127.0.0.1:8765` y usa el bookmarklet de `web-panel/bookmarklet.txt` para copiar el FEN.
 
-open `http://127.0.0.1:8765`. get FEN via bookmarklet `web-panel/bookmarklet.txt` or console `copy(document.querySelector('wc-chess-board').game.getFEN())`.
-
-## desktop floating window (no extension, FEN)
-
+### Ventana de escritorio
 ```powershell
-cd .\desktop
-python .\mango_chess_window.py
+cd desktop
+python mango_chess_window.py
 ```
+Pega un FEN o activa el portapapeles automático.
 
-paste FEN or enable auto clipboard.
+### Userscript / extensión
+Instala Tampermonkey/Violentmonkey y pega `userscript/mango-chess.user.js`, o carga `extension/` desempaquetada desde `chrome://extensions`.
 
-## userscript (extension required)
+---
 
-install Tampermonkey/Violentmonkey, paste `userscript/mango-chess.user.js`.
+## ⭐ Apoya el proyecto
 
-## unpacked extension
+Si te sirvió esta herramienta, **dale una estrella al repositorio**:
 
-`chrome://extensions` -> Developer mode -> Load unpacked -> select `extension/`.
+👉 https://github.com/mapacheo928r-spec/chessfish-helper-.git
 
-## notes
+**Haremos actualizaciones constantes** — mejoras en el reconocimiento de piezas 3D, más temas soportados, nuevos modos y optimizaciones del motor. La estrella ayuda a que el proyecto crezca y siga recibiendo updates.
 
-- DOM FEN fallback can miss castling/en passant/clocks; game API FEN is preferred.
-- stockfish.js 10.0.2 is used for browser modes; screen/desktop modes use your local stockfish binary.
-- CSP can block workers/fetches on chess.com pages; desktop and localhost web panel avoid page CSP.
+---
+
+## 📄 Notas técnicas
+
+- El FEN por DOM puede perder enroque/peón al paso/relojes; se prefiere el FEN de la API del juego.
+- Los modos de navegador usan stockfish.js 10.0.2; los modos de pantalla/escritorio usan tu binario local de Stockfish.
+- Las políticas CSP de algunas páginas pueden bloquear workers/fetches; el panel local y el modo de escritorio lo evitan.
+
+---
+
+## 🗺️ Roadmap
+
+- [ ] Mejor reconocimiento de piezas 3D (Roblox, lichess themes)
+- [ ] Modo análisis multi-tablero (varias partidas a la vez)
+- [ ] Perfiles de "humano" por apertura concreta
+- [ ] Detección automática de fin de partida y resumen de errores
+- [ ] Empaquetado como ejecutable auto-contenido

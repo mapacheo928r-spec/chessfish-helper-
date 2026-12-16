@@ -6,3 +6,7 @@ __pycache__/
 screen/debug-log-*.jsonl
 screen/templates.json
 screen/templates.json.bak
+
+# local test scratch files
+screen/out.txt
+screen/test_write.txt

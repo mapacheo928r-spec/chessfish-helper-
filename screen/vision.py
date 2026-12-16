@@ -13,14 +13,14 @@ SRCCOPY = 0x00CC0020
 BI_RGB = 0
 N = 16            # sample grid per square (also the template resolution)
 MARGIN = 0.06     # inner margin of each square, avoids grid lines and coords
-OCCUPANCY_MIN = 0.07
+OCCUPANCY_MIN = 0.04
 LUM_DELTA = 9.0          # mask threshold: catches white-on-light interiors too
 SAT_DELTA = 12.0         # a neutral piece on a coloured square differs in chroma
 BRIGHT_VOTE = 7.0        # pixel counts as "brighter than square"
 DARK_VOTE = 7.0          # pixel counts as "darker than square"
 COLOR_DELTA = 10.0
-MATCH_MIN = 0.42
-MIN_MARGIN = 0.06
+MATCH_MIN = 0.30
+MIN_MARGIN = 0.03
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -853,8 +853,15 @@ START_GRID = [
 
 
 def learn_templates(data: bytes, stride: int, rect: tuple[int, int, int, int],
-                    flipped: bool = False, n: int = N, stats=None) -> dict:
-    """learn 12 piece templates from a start position on screen.
+                    flipped: bool = False, n: int = N, stats=None,
+                    free_mode: bool = False) -> dict:
+    """learn piece templates from a board on screen.
+
+    When free_mode is False (default) it uses START_GRID to label each piece
+    and requires the start position.
+
+    When free_mode is True it ignores START_GRID and labels every occupied
+    square as `free_<r>_<c>` so the caller can assign real labels afterwards.
 
     `stats` (optional dict) is filled with {"instances": {key: count}} so
     the log shows which piece types were learned from a single example.
@@ -867,20 +874,20 @@ def learn_templates(data: bytes, stride: int, rect: tuple[int, int, int, int],
 
     for r in range(8):
         for c in range(8):
-            src_r, src_c = (7 - r, 7 - c) if flipped else (r, c)
-            ch = START_GRID[src_r][src_c]
-            if ch == ".":
-                continue
-            key = ("w" if ch.isupper() else "b") + ch.upper()
+            if free_mode:
+                key = f"free_{r}_{c}"
+            else:
+                src_r, src_c = (7 - r, 7 - c) if flipped else (r, c)
+                ch = START_GRID[src_r][src_c]
+                if ch == ".":
+                    continue
+                key = ("w" if ch.isupper() else "b") + ch.upper()
             samples = sample_square(data, stride, int(ox + c * sq_w),
                                     int(oy + r * sq_h), int(sq_w), int(sq_h), n)
             color, cov, bg, mask = analyze_square(samples, n)
             if cov < 0.10 or color is None:
                 continue
-            # the square colour must agree with the expected piece colour: on a
-            # mis-aligned rect the shapes still look plausible but the colours
-            # come out scrambled, and that silently trains poison templates.
-            if color != key[0]:
+            if not free_mode and color != key[0]:
                 continue
             acc.setdefault(key, []).append(mask)
             feats.setdefault(key, []).append(features(samples, bg, n))

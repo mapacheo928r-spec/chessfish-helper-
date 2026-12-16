@@ -35,28 +35,8 @@ TEMPLATES_PATH = os.path.join(HERE, "templates.json")
 
 TRANSPARENT = "#010203"
 ARROW_COLORS = ["#00c853", "#ffaa00", "#508cff", "#c878ff", "#ff5a5a"]
+HUMAN_ARROW = "#508cff"  # azul: jugada sugerida por el humanize (puede ser error)
 HUMAN_MIN_MULTIPV = 5  # candidate pool the humanizer needs to pick a worse move from
-
-DEFAULT_CONFIG = {
-    "board_rect": None,
-    "flipped": False,
-    "engine_path": "",
-    "depth": 14,
-    "multipv": 2,
-    "my_color": "w",
-    "only_my_turn": True,
-    "poll_ms": 250,
-    "show_arrows": True,
-    "auto_move": False,
-    "logging": True,
-    # locate the board from its nine-line grid signature on calibrate/learn and
-    # when live reads start failing. see vision.autocalibrate.
-    "auto_align": True,
-    # play a rated human move instead of the engine's first choice, after a
-    # human think time. see humanize.py.
-    "humanize": False,
-    "human_rating": 1800,
-}
 
 
 def square_screen_xy(square: str, rect, flipped: bool) -> tuple[int, int]:
@@ -94,6 +74,7 @@ def click_promotion(to_sq: str, promo: str, rect, flipped: bool) -> None:
     time.sleep(0.12)
     click_screen(px, py)
 
+
 PIECE_NAME = {
     "K": "king", "Q": "queen", "R": "rook", "B": "bishop", "N": "knight", "P": "pawn",
 }
@@ -109,14 +90,16 @@ class UciEngine:
         self.proc: subprocess.Popen[str] | None = None
         self.lock = threading.Lock()
         self.ready = False
+        self.engine_ready = False
         self._closed = False
+        self._start_failed = False
 
     def _emit(self, line: str) -> None:
         """tag every message with this engine's generation.
 
         the reader thread of a discarded engine must never be able to steer
         the app: it would report `ready`/`exit` for a process nobody owns and
-        trigger a restart storm (two engines respawning each other).
+        trigger a restart storm.
         """
         self.on_line((self.gen, line))
 
@@ -127,19 +110,31 @@ class UciEngine:
             flags = subprocess.CREATE_NO_WINDOW
             info = subprocess.STARTUPINFO()
             info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        self.proc = subprocess.Popen(
-            [self.path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, bufsize=1,
-            creationflags=flags, startupinfo=info,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                [self.path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, bufsize=1,
+                creationflags=flags, startupinfo=info,
+            )
+        except Exception as exc:
+            self._emit(f"__error__ {exc}")
+            self.proc = None
+            self._start_failed = True
+            return
         proc = self.proc
         threading.Thread(target=self._read_loop, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._read_stderr, args=(proc,), daemon=True).start()
+        # give the engine a moment to start
+        time.sleep(0.3)
+        if proc.poll() is not None:
+            self._start_failed = True
+            self.ready = False
+            self.engine_ready = False
+            self._emit(f"__error__ engine exited with code {proc.returncode}")
+            return
         self.send("uci")
 
     def _read_loop(self, proc) -> None:
-        # hold a local reference: self.proc is replaced when the app restarts
-        # the engine, and reading the *new* process from the *old* thread was
-        # how two readers ended up on one pipe.
         assert proc.stdout
         try:
             for line in proc.stdout:
@@ -149,24 +144,40 @@ class UciEngine:
         except Exception as exc:
             self._emit(f"__error__ {exc}")
         finally:
-            self._emit("__exit__")
+            if not self._closed:
+                self._emit("__exit__")
+
+    def _read_stderr(self, proc) -> None:
+        assert proc.stderr
+        try:
+            for line in proc.stderr:
+                line = line.rstrip("\r\n")
+                if line:
+                    self._emit(f"__stderr__ {line}")
+        except Exception:
+            pass
 
     def send(self, cmd: str) -> None:
         with self.lock:
             proc = self.proc
+            if self._start_failed:
+                return
             if not proc or not proc.stdin or proc.poll() is not None:
+                self.ready = False
+                self.engine_ready = False
+                self._start_failed = True
                 return
             try:
                 proc.stdin.write(cmd + "\n")
                 proc.stdin.flush()
             except (OSError, ValueError) as exc:
-                # writing to a pipe whose process just died is expected during
-                # a restart; report it without tearing the engine down.
+                self.ready = False
+                self.engine_ready = False
+                self._start_failed = True
                 self._emit(f"__error__ {exc}")
 
     def alive(self) -> bool:
-        """True while the engine process is running."""
-        return self.proc is not None and self.proc.poll() is None
+        return self.proc is not None and self.proc.poll() is None and not self._start_failed
 
     def analyze(self, fen: str, depth: int, multipv: int) -> None:
         self.send("stop")
@@ -178,6 +189,7 @@ class UciEngine:
         self.send("stop")
 
     def quit(self) -> None:
+        self._closed = True
         try:
             self.send("quit")
         except Exception:
@@ -247,7 +259,6 @@ def format_move(uci: str | None) -> str:
 # ---------------------------------------------------------------- fen
 
 def side_in_check(grid, color: str) -> bool:
-    """is `color`'s king attacked by the other side on this grid?"""
     king = "K" if color == "w" else "k"
     kr = kc = None
     for r in range(8):
@@ -272,18 +283,10 @@ def side_in_check(grid, color: str) -> bool:
 
 
 PIECE_LIMITS = {"P": 8, "N": 10, "B": 10, "R": 10, "Q": 9}
-# Stockfish 19 aborts ("More than 32 pieces on the board") above this.
 MAX_PIECES = 32
 
 
 def position_playable(grid, turn: str) -> tuple[bool, str]:
-    """Can Stockfish analyze this position, or will it abort?
-
-    Stockfish 16+ *exits* on an impossible position ("CRITICAL ERROR: ...
-    Unsupported position. BLACK has more than 8 pawns"), which used to kill
-    the engine mid-game and leave the overlay with no suggestions at all. So
-    every FEN is validated here before it is ever sent.
-    """
     if grid is None:
         return False, "no board"
     counts: dict[str, int] = {}
@@ -310,16 +313,12 @@ def position_playable(grid, turn: str) -> tuple[bool, str]:
         if grid[7][c] in ("P", "p"):
             return False, "pawn on rank 1"
 
-    # the side that is NOT to move cannot already be in check
     other = "b" if turn == "w" else "w"
     if side_in_check(grid, other):
         return False, f"{other} in check but {turn} to move"
     return True, ""
 
 
-# blocker preference for doubtful squares: knights first (10 allowed, never
-# blocked, no castling or en-passant side effects), then the other minor pieces,
-# and pawns last because they are the scarcest.
 BLOCKER_ORDER = ("N", "B", "R", "Q", "P")
 
 
@@ -333,24 +332,11 @@ def _piece_counts(grid) -> dict[str, int]:
 
 
 def add_doubt_blockers(grid, doubt, turn: str):
-    """Grid where unclassified empty squares hold a blocker.
-
-    Blockers belong to the side *not* to move, so their own king can never end
-    up in an illegal self-check. Their type is chosen against PIECE_LIMITS: the
-    first version always used pawns, and two doubtful squares on the second rank
-    turned a legal start position into ten black pawns, which Stockfish rejects
-    by exiting ("Unsupported position"). That killed the engine after every
-    read that had a doubtful square.
-    """
     g = [list(row) for row in grid]
     if not doubt:
         return g
     counts = _piece_counts(grid)
     black = turn == "w"
-    # Stockfish 19 refuses more than 32 pieces outright, so the blockers are
-    # spent from the same budget. Near the opening there is nothing to spend:
-    # every doubtful square then stays empty and the legality gate in
-    # move_legal_on_grid is what keeps arrows off those squares.
     budget = MAX_PIECES - sum(counts.values())
     if budget <= 0:
         return g
@@ -369,13 +355,11 @@ def add_doubt_blockers(grid, doubt, turn: str):
         for kind in BLOCKER_ORDER:
             if free[kind] <= 0:
                 continue
-            # a pawn on rank 1 or 8 is an illegal FEN
             if kind == "P" and r in (0, 7):
                 continue
             chosen = kind
             break
         if chosen is None:
-            # no capacity left for any type: leave it empty.
             continue
         free[chosen] -= 1
         budget -= 1
@@ -385,23 +369,12 @@ def add_doubt_blockers(grid, doubt, turn: str):
 
 def build_fen(grid, turn: str, castling: str, ep: str, half: int, full: int,
               doubt=None) -> str:
-    """FEN for the engine.
-
-    `doubt` lists squares we could not classify: they look empty in `grid`, so
-    the engine would happily route a piece through them. They are replaced by a
-    blocker of the side *not* to move — the engine then sees the square as
-    occupied and can never suggest a move that passes through it.
-    """
     g = add_doubt_blockers(grid, doubt, turn)
     placement = vision.grid_to_placement(g)
     fen = f"{placement} {turn} {castling} {ep} {half} {full}"
     if doubt:
         ok, _why = fen_playable(fen)
         if not ok:
-            # the blockers themselves broke the position (no capacity left for
-            # that piece type). a playable position without blockers is worth
-            # more than no analysis at all: move_legal_on_grid still refuses
-            # every arrow whose path crosses a doubtful square.
             plain = f"{vision.grid_to_placement(grid)} {turn} {castling} {ep} {half} {full}"
             ok2, _why2 = fen_playable(plain)
             if ok2:
@@ -410,7 +383,6 @@ def build_fen(grid, turn: str, castling: str, ep: str, half: int, full: int,
 
 
 def grid_from_fen(fen: str):
-    """parse the piece placement and side to move back out of a FEN."""
     try:
         parts = fen.split()
         placement, turn = parts[0], parts[1]
@@ -436,11 +408,6 @@ def grid_from_fen(fen: str):
 
 
 def fen_playable(fen: str) -> tuple[bool, str]:
-    """validate the FEN that actually reaches the engine.
-
-    checking the raw read was not enough: the doubt blockers are added after
-    the read, and it was the blocked position that made Stockfish exit.
-    """
     grid, turn = grid_from_fen(fen)
     if grid is None or turn not in ("w", "b"):
         return False, "unparseable fen"
@@ -448,7 +415,6 @@ def fen_playable(fen: str) -> tuple[bool, str]:
 
 
 def infer_ep(prev_grid, grid, turn_that_moved: str) -> str:
-    """a double pawn push leaves an empty square behind it."""
     if prev_grid is None:
         return "-"
     pawn = "P" if turn_that_moved == "w" else "p"
@@ -464,7 +430,6 @@ def infer_ep(prev_grid, grid, turn_that_moved: str) -> str:
 
 
 def find_move(prev_grid, grid) -> tuple[str, str] | None:
-    """return (from_square, to_square) in board coords, or None."""
     if prev_grid is None:
         return None
     lost: list[tuple[int, int, str]] = []
@@ -496,7 +461,6 @@ def find_move(prev_grid, grid) -> tuple[str, str] | None:
                 best_d = d
                 best = ((lr, lc), (gr, gc))
     if not best:
-        # castling: king and rook both move; king's target is g/c on same rank
         for lr, lc, lp in lost:
             for gr, gc, gp in gained:
                 if lp.upper() not in ("K", "R") or lr != gr:
@@ -505,7 +469,6 @@ def find_move(prev_grid, grid) -> tuple[str, str] | None:
                     return sq((lr, lc)), sq((gr, gc))
                 if lp.upper() == "R" and gc in (3, 5) and lc in (0, 7):
                     return sq((lr, lc)), sq((gr, gc))
-        # fallback: promotion (pawn leaves, a piece appears on the last rank)
         for lr, lc, lp in lost:
             for gr, gc, gp in gained:
                 if lp.upper() != "P":
@@ -516,24 +479,11 @@ def find_move(prev_grid, grid) -> tuple[str, str] | None:
                     if abs(lc - gc) <= 1:
                         return sq((lr, lc)), sq((gr, gc))
         return None
-
     return sq(best[0]), sq(best[1])
 
 
 def move_legal_on_grid(grid, fr: str, to: str, mover: str, ep: str = "-",
                        doubt=None) -> bool:
-    """Is fr->to legal on the *visible* grid for side `mover`?
-
-    This is a sanity gate, not a full chess ruleset: it checks piece color,
-    basic movement shape, and that the path is not blocked. Used so we never
-    draw or auto-click a move the board on screen cannot perform.
-
-    `doubt` is an optional set of (row, col) squares the scanner could not
-    classify. Such a square looks EMPTY in the grid, so a piece passing
-    through it would be approved while on screen it goes straight through a
-    piece. Any move whose path (or destination) touches a doubtful square is
-    therefore rejected.
-    """
     if grid is None or len(fr) < 2 or len(to) < 2:
         return False
     fr_r, fr_c = 8 - int(fr[1]), ord(fr[0]) - 97
@@ -589,7 +539,6 @@ def move_legal_on_grid(grid, fr: str, to: str, mover: str, ep: str = "-",
 
     if p == "K":
         if adc == 2 and dr == 0 and fr_c == 4:
-            # castling: squares between king and rook empty, rook present
             rook_col = 7 if to_c == 6 else 0
             rook = "R" if piece.isupper() else "r"
             if grid[fr_r][rook_col] != rook:
@@ -663,7 +612,7 @@ class Overlay:
             user32.SetWindowLongW.restype = ctypes.c_long
             user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
 
-            hwnd = user32.GetAncestor(self.win.winfo_id(), 2)  # GA_ROOT
+            hwnd = user32.GetAncestor(self.win.winfo_id(), 2)
             if not hwnd:
                 return
             GWL_EXSTYLE = -20
@@ -677,7 +626,6 @@ class Overlay:
             pass
 
     def exclude_from_capture(self) -> None:
-        """keep our own arrows out of screen grabs (win10 2004+)."""
         import ctypes
         from ctypes import wintypes
         try:
@@ -753,7 +701,7 @@ class Overlay:
             y1 += dy / length * sq * 0.15
             x2 -= dx / length * sq * 0.22
             y2 -= dy / length * sq * 0.22
-            color = ARROW_COLORS[idx % len(ARROW_COLORS)]
+            color = HUMAN_ARROW if idx > 0 else ARROW_COLORS[0]
             self.canvas.create_line(
                 x1, y1, x2, y2, fill=color,
                 width=width if idx == 0 else max(2, width - 3),
@@ -765,8 +713,6 @@ class Overlay:
 # ---------------------------------------------------------------- calibration
 
 class Calibrator:
-    """drag a rectangle around the board on a dimmed full screen."""
-
     def __init__(self, root: tk.Tk, callback):
         self.callback = callback
         self.root = root
@@ -873,6 +819,7 @@ class App:
         self._last_depth = 0
         self._warned_fen = ""
         self._last_activity = time.monotonic()
+        self._autocalibrate_running = False
         self._last_unknown = 0
         self._expect_change_at = 0.0
         self._unclean_streak = 0
@@ -887,11 +834,9 @@ class App:
         self._doubt = set()
         self._last_drift_check = 0.0
         self.humanizer = Humanizer(int(self.cfg.get("human_rating", 1800)))
-        # the humanized move is decided once per position and then waited out:
-        # deciding again on every poll would re-roll the pick and click
-        # whatever came due first. fen-keyed so a changed position re-decides.
         self._pending_play: dict | None = None
         self._pending_fen = ""
+        self._arrow_show_until = 0.0  # cuándo desaparece la flecha humana
 
         self._build_ui()
         self.root.after(120, self._drain)
@@ -942,8 +887,9 @@ class App:
         row1.pack(fill="x", padx=8, pady=(6, 0))
         tk.Button(row1, text="calibrate", command=self._calibrate, bg="#23231f", fg=fg,
                   relief="flat", font=mono).pack(side="left", expand=True, fill="x", padx=(0, 4))
-        tk.Button(row1, text="auto", command=self._autocalibrate, bg="#23231f", fg=fg,
-                  relief="flat", font=mono).pack(side="left", expand=True, fill="x", padx=(0, 4))
+        self.btn_auto = tk.Button(row1, text="auto", command=self._autocalibrate, bg="#23231f", fg=fg,
+                  relief="flat", font=mono)
+        self.btn_auto.pack(side="left", expand=True, fill="x", padx=(0, 4))
         tk.Button(row1, text="learn pieces", command=self._learn, bg="#23231f", fg=fg,
                   relief="flat", font=mono).pack(side="left", expand=True, fill="x", padx=(0, 4))
         tk.Button(row1, text="scan once", command=self._scan_once, bg="#23231f", fg=fg,
@@ -997,10 +943,11 @@ class App:
                        activeforeground=fg, font=mono, bd=0, highlightthickness=0
                        ).pack(side="left")
         tk.Label(row4, text="rating", bg=bg, fg=muted, font=mono).pack(side="left", padx=(8, 2))
-        tk.OptionMenu(row4, self.var_rating, "1200", "1500", "1800", "2000", "2200", "2400",
+        tk.OptionMenu(row4, self.var_rating, "1200", "1500", "1800", "2000", "2200", "2400", "2600", "2800", "3000", "3200", "3500",
                       command=lambda _: self._on_human()).pack(side="left")
         self.lbl_human = tk.Label(row4, text="", bg=bg, fg=muted, font=mono)
         self.lbl_human.pack(side="left", padx=(8, 0))
+        tk.Label(row4, text="fuerza bruta: desactiva 'human' para motor puro", bg=bg, fg="#9fd39f", font=("Consolas", 8)).pack(side="left", padx=(8, 0))
 
     # ---- config
 
@@ -1023,11 +970,6 @@ class App:
             return 1800
 
     def _on_human(self) -> None:
-        """humanize toggle / rating change.
-
-        a new rating is a new humanizer: tilt and loss history belong to the
-        old one and carrying them over would start the new rating tilted.
-        """
         self.humanizer = Humanizer(self._rating())
         self._pending_play = None
         self._pending_fen = ""
@@ -1037,12 +979,13 @@ class App:
         self._state(f"human {self._rating()}" if on else "human off")
         debuglog.event("humanize_set", enabled=on, rating=self._rating())
         if self.running and self.last_fen and on:
-            # the candidate pool has to grow for the picker to have anything
-            # worse to choose from; re-analyze at the wider MultiPV now.
             self._analyze_current()
 
     def _humanize_on(self) -> bool:
         return bool(self.cfg.get("humanize", False))
+
+    def _auto_move_on(self) -> bool:
+        return bool(self.cfg.get("auto_move", False))
 
     def _open_log(self) -> None:
         try:
@@ -1067,14 +1010,6 @@ class App:
             self._redraw()
 
     def _on_myside(self) -> None:
-        """picking your side also picks the board orientation.
-
-        chess.com always shows your own pieces at the bottom, so playing black
-        means the board is flipped. keeping these two settings independent is
-        what made the app wait for the opponent's turn when playing black: the
-        side was "b" but `flipped` was still false, so the read came out mirrored
-        and the turn never matched.
-        """
         self._save_cfg()
         side = self.var_myside.get()
         want = side == "b"
@@ -1084,7 +1019,6 @@ class App:
             self._save_cfg()
             if self.overlay and self.cfg.get("board_rect"):
                 self.overlay.resize(tuple(self.cfg["board_rect"]), want)
-        # a side change invalidates the tracked board: the next read starts clean
         self.prev_grid = None
         self.grid = None
         self.candidate_grid = None
@@ -1116,12 +1050,15 @@ class App:
     def _start_engine(self, force: bool = False) -> None:
         self._restart_scheduled = False
         path = self.entry_engine.get().strip().strip('"')
-        if not path or not os.path.isfile(path):
-            self._state("engine path invalid")
+        if not path:
+            self._state("engine path empty — select stockfish.exe")
             return
-        # never spawn a second process while the current one is healthy: the
-        # watchdog and the exit handler both want to restart, and without this
-        # guard each one created an engine, then the other one replaced it.
+        if not os.path.isfile(path):
+            self._state("engine path invalid — not a file")
+            return
+        if not path.lower().endswith(".exe"):
+            self._state("engine path must be stockfish.exe")
+            return
         if self.engine and self.engine.alive() and self.engine_ready and not force:
             return
         if self.engine:
@@ -1131,6 +1068,7 @@ class App:
         self.engine_ready = False
         self.searching = False
         self.pending_fen = None
+        self._start_failed = False
         self._state("starting engine")
         debuglog.event("engine_start", path=path)
         self._engine_gen += 1
@@ -1152,9 +1090,6 @@ class App:
         self.root.after(120, self._drain)
 
     def _on_engine_line(self, gen: int, line: str) -> None:
-        # messages from a replaced engine describe a process nobody owns any
-        # more. acting on them is what produced two engines respawning each
-        # other forever (32 starts in one session).
         if gen != self._engine_gen:
             return
         if line == "__exit__":
@@ -1162,16 +1097,17 @@ class App:
             self.searching = False
             self._state("engine exited")
             debuglog.event("engine_exit", restart_count=self._restart_count)
-            # Restart forever while live, with backoff. The old hard cap of 2
-            # attempts meant a game that lasted longer than two engine crashes
-            # silently lost its engine and stopped suggesting moves — exactly
-            # what the user reported after 3 moves.
-            if self.running and not self._restart_scheduled:
+            if self._start_failed:
+                self._state("engine failed to start — check stockfish path")
+                return
+            if self.running and not self._restart_scheduled and self._restart_count < 3:
                 self._restart_scheduled = True
                 self._restart_count += 1
                 delay = min(8000, 1200 * self._restart_count)
                 self.root.after(delay, self._start_engine)
                 self._state(f"engine exited — restarting ({self._restart_count})")
+            elif self._restart_count >= 3:
+                self._state("engine failed — stopped restarting (check stockfish path)")
             return
         if line.startswith("__error__ "):
             self._state("engine: " + line[10:][:60])
@@ -1187,8 +1123,6 @@ class App:
             self.engine.send("ucinewgame")
             self._state("engine ready")
             debuglog.event("engine_ready")
-            # a healthy engine clears the backoff so one old crash does not
-            # slow down a later restart.
             if self._restart_count:
                 debuglog.event("engine_restart_ok", attempts=self._restart_count)
             self._restart_count = 0
@@ -1198,8 +1132,6 @@ class App:
             return
         if line.startswith("info "):
             if self.pending_fen:
-                # these lines belong to the search we just stopped — they
-                # describe the old position and must not be rendered.
                 debuglog.event("info_stale_dropped")
                 return
             info = parse_info(line)
@@ -1228,10 +1160,6 @@ class App:
     def _request(self, fen: str) -> None:
         if not self.engine or not self.engine_ready:
             return
-        # never hand Stockfish a position it will abort on: an impossible FEN
-        # makes it exit with code 1 and take the whole overlay down with it.
-        # validate the fen that is actually sent — the doubt blockers are added
-        # after the read, and it was the blocked position that killed the engine.
         ok, why = fen_playable(fen)
         if not ok:
             self.lines.clear()
@@ -1254,12 +1182,6 @@ class App:
         self.engine.analyze(fen, depth, multipv)
 
     def _search_multipv(self) -> int:
-        """MultiPV to send to the engine.
-
-        the panel shows `multipv` lines either way. when humanizing, the
-        picker needs a deeper pool of alternatives to choose from, so the
-        engine search is widened without changing what the panel displays.
-        """
         shown = int(self.cfg.get("multipv", 2))
         if self._humanize_on():
             return max(shown, HUMAN_MIN_MULTIPV)
@@ -1277,21 +1199,31 @@ class App:
         Calibrator(self.root, self._on_calibrated)
 
     def _autocalibrate(self) -> None:
-        """find the board by itself, no dragging."""
+        if self._autocalibrate_running:
+            return
+        self._autocalibrate_running = True
+        self.btn_auto.configure(state="disabled")
         self._state("looking for the board")
-        self.root.update_idletasks()
-        vx, vy, vw, vh = vision.virtual_screen()
-        gx = max(vx, 0)
-        gy = max(vy, 0)
-        gw = min(vw, vx + vw) - gx
-        gh = min(vh, vy + vh) - gy
-        # a single grab can catch the page mid-reflow (an ad loading resizes the
-        # board); retry on fresh captures before giving up.
-        found = vision.autocalibrate_live(
-            lambda: vision.grab((gx, gy, gw, gh)), gw, gh)
+
+        def worker():
+            vx, vy, vw, vh = vision.virtual_screen()
+            gx = max(vx, 0)
+            gy = max(vy, 0)
+            gw = min(vw, vx + vw) - gx
+            gh = min(vh, vy + vh) - gy
+            found = vision.autocalibrate_live(
+                lambda: vision.grab((gx, gy, gw, gh)), gw, gh,
+                tries=8, delay=0.25)
+            self.root.after(0, lambda: self._autocalibrate_done(found, gx, gy))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _autocalibrate_done(self, found, gx, gy):
+        self._autocalibrate_running = False
+        self.btn_auto.configure(state="normal")
         if not found:
             self._state("no board found — open the board and retry")
-            debuglog.event("autocalibrate_failed", w=gw, h=gh)
+            debuglog.event("autocalibrate_failed", w=gx and gw or 0, h=gh)
             return
         bx, by, side = found
         rect = (int(round(bx)) + gx, int(round(by)) + gy, int(round(side)),
@@ -1315,8 +1247,6 @@ class App:
         debuglog.event("calibrate", rect=list(rect))
         self._align_misses = 0
         self._bad_streak = 0
-        # a hand-drawn box is usually a few percent off; align on the very first
-        # capture so the first scan is accurate instead of failing 3 times first.
         self._needs_align = True
 
     def _capture_board(self, refine: bool = False):
@@ -1327,13 +1257,8 @@ class App:
         auto = bool(self.cfg.get("auto_align", True))
         x, y, w, h = rect
         if auto:
-            # grab a padded area so the board can be re-located inside it even
-            # when the user's drag was a bit small or offset (the reported case
-            # was ~8% too large, so 12% of slack is needed).
             pad = max(12, int(w * 0.12))
             grab_rect = (x - pad, y - pad, w + 2 * pad, h + 2 * pad)
-            # never grab outside the virtual desktop: BitBlt returns garbage
-            # (or fails) past the edge and the board would look missing.
             vx, vy, vw, vh = vision.virtual_screen()
             gx = max(vx, grab_rect[0])
             gy = max(vy, grab_rect[1])
@@ -1360,26 +1285,9 @@ class App:
             return None
 
         if auto and (refine or self._needs_align):
-            # Align ONLY on an explicit request (calibrate / learn). It used to
-            # also run after 3 bad reads, and that was catastrophic: a piece
-            # animation produces bad reads, the edge detector then runs over a
-            # board full of pieces/highlights, returns garbage, and the rect
-            # walks off the board permanently (seen in the log: it drifted from
-            # [227,148] to [358,14] and never recovered).
-            #
-            # The locator is now the nine-line grid signature: a board uniquely
-            # has nine evenly spaced lines running edge to edge, so a rect
-            # shifted by a fraction of a square is rejected outright. That is
-            # what makes an automatic alignment safe at all — the old
-            # checkerboard score was periodic and happily accepted a rect that
-            # was a third of a square off, which is exactly the ~9% stretch that
-            # made whole ranks read as empty.
             self._needs_align = False
             found = vision.autocalibrate(data, stride, grab_rect[2], grab_rect[3])
             if not found:
-                # the page may still have been settling when this frame was
-                # captured (an ad finishing its load resizes the board). one
-                # more grab costs ~45 ms and avoids a bogus "not found".
                 try:
                     data2, stride2 = vision.grab(grab_rect)
                     found = vision.autocalibrate(data2, stride2,
@@ -1390,12 +1298,9 @@ class App:
                     pass
             if found:
                 fx, fy, fside = found
-                # autocalibrate reports buffer coords; the app talks screen coords
                 rx = int(round(fx)) + grab_rect[0]
                 ry = int(round(fy)) + grab_rect[1]
                 rs = int(round(fside))
-                # sanity: a real misalignment is a few percent. anything bigger
-                # is a bad detection and would destroy a good rect.
                 max_shift = max(14.0, w * 0.10)
                 if (abs(rx - x) <= max_shift and abs(ry - y) <= max_shift
                         and abs(rs - w) <= max_shift):
@@ -1415,8 +1320,6 @@ class App:
                 debuglog.event("auto_align_not_found", hint=[x, y, w])
 
         if auto:
-            # clamp the board box into the captured buffer: the grab area is
-            # padded, so the board origin is an offset inside the buffer.
             ax, ay, aw, ah = grab_rect
             bw = min(int(w), aw)
             bh = min(int(h), ah)
@@ -1428,7 +1331,6 @@ class App:
 
         if hidden and self.overlay:
             self.overlay.show()
-        # the grab starts at the rect origin, so the board sits at buffer (0,0)
         return data, stride, (0, 0, int(w), int(h))
 
     def _learn(self) -> None:
@@ -1445,6 +1347,7 @@ class App:
             "wK", "wQ", "wR", "wB", "wN", "wP",
             "bK", "bQ", "bR", "bB", "bN", "bP",
         }
+        MIN_TEMPLATES = 6
         best_tpl, best_flip, best_unknown = None, False, 99
         best_instances = {}
         best_missing = []
@@ -1454,25 +1357,18 @@ class App:
         for flipped in (False, True):
             lstats: dict = {}
             tpl = vision.learn_templates(data, stride, rect, flipped, stats=lstats)
-            if len(tpl) < 8:
+            if len(tpl) < MIN_TEMPLATES:
                 if not tpl:
                     fail_reason = "empty_capture"
                 else:
-                    fail_reason = f"too_few_types ({len(tpl)}/{len(REQUIRED)})"
+                    fail_reason = f"too_few_types ({len(tpl)})"
                 continue
             missing = sorted(REQUIRED - set(tpl))
             grid, unknown = vision.read_grid(data, stride, rect, tpl, flipped)
             if not vision.grid_ok(grid):
                 fail_reason = "invalid_grid"
                 continue
-            # a mirrored start position is still "ok", so grid_ok cannot pick
-            # the orientation. the side sitting at the bottom of the board does:
-            # with black, chess.com flips the board and this was the whole bug.
             side = vision.start_position_side(grid)
-            # rank candidates: a real start position first (side is not None),
-            # then the standard orientation (white at the bottom), then the
-            # cleanest read. without this, a mirrored board and an empty board
-            # both "win" on equal unknown counts.
             rank = (
                 1 if side is not None else 0,
                 1 if side == "w" else 0,
@@ -1509,39 +1405,93 @@ class App:
                            missing=best_missing)
             return
 
-        if best_missing:
-            missing_txt = ", ".join(best_missing)
-            self._state(f"learn failed: missing {len(best_missing)} piece types")
-            debuglog.event("learn_failed", reason="missing_piece_types",
-                           missing=best_missing)
-            messagebox.showwarning(
-                "mango",
-                f"Could not identify all piece types ({missing_txt}).\n\n"
-                "The board theme/contrast is probably confusing the scanner. "
-                "Open a fresh game at move 0 on the standard 2D theme and "
-                "press 'learn pieces' again.",
-            )
+        # save full set if complete
+        if not best_missing:
+            self.templates = best_tpl
+            vision.save_json(TEMPLATES_PATH, best_tpl)
+            self.cfg["flipped"] = best_flip
+            self.var_flip.set(best_flip)
+            my_side = "b" if best_flip else "w"
+            self.cfg["my_color"] = my_side
+            self.var_myside.set(my_side)
+            self._save_cfg()
+            if self.overlay:
+                br = self.cfg.get("board_rect")
+                if br:
+                    self.overlay.resize(tuple(br), best_flip)
+            self._state(f"learned {len(best_tpl)} pieces, flipped={best_flip}, you={my_side}")
+            debuglog.event("learn", templates=len(best_tpl), flipped=best_flip,
+                           my_color=my_side, side=best_side,
+                           unknown=best_unknown, instances=best_instances)
+
+            self.prev_grid = None
+            self.grid = None
+            self.turn = "w"
+            self.castling = "KQkq"
+            self.half, self.full = 0, 1
+            self.last_move = None
+            self._ep = "-"
+            self._read_once()
             return
 
-        self.templates = best_tpl
-        vision.save_json(TEMPLATES_PATH, best_tpl)
-        self.cfg["flipped"] = best_flip
-        self.var_flip.set(best_flip)
-        # the board being shown from black's side means the human is black:
-        # chess.com flips the board for the black player. leaving my_color on
-        # "w" made the app wait for the opponent's turn for the whole game.
-        my_side = "b" if best_flip else "w"
+        # partial: offer free-mode labelling for whatever pieces are visible
+        free_keys = [k for k in best_tpl if k.startswith("free_")]
+        if free_keys:
+            self._learn_free_labels(best_tpl, free_keys, best_flip)
+            return
+
+        missing_txt = ", ".join(best_missing)
+        self._state(f"learned {len(best_tpl)} pieces ({len(best_missing)} missing)")
+        debuglog.event("learn_partial", templates=len(best_tpl),
+                       missing=best_missing)
+        messagebox.showwarning(
+            "mango",
+            f"Learned {len(best_tpl)} of 12 piece types.\n\n"
+            f"Missing: {missing_txt}\n\n"
+            "Those piece types won't be recognised until they appear on an "
+            "unmoved starting square. You can re-run 'learn pieces' at move 0 "
+            "to fill the gaps, or keep playing — the learned pieces already work.",
+        )
+
+    def _learn_free_labels(self, tpl: dict, free_keys: list[str], flipped: bool) -> None:
+        """ask the user to label each free_<r>_<c> template with a real piece key."""
+        from tkinter import simpledialog
+        labelled: dict = {}
+        order = sorted(free_keys)
+        for key in order:
+            r = int(key.split("_")[1])
+            c = int(key.split("_")[2])
+            sq = f"{chr(97 + c)}{8 - r}"
+            prompt = (
+                f"Pieza en {sq} (ej. wP, bN, wQ, bK):\n"
+                f"Deja vacío para saltar."
+            )
+            label = simpledialog.askstring(
+                "mango — aprender pieza", prompt, parent=self.root)
+            if not label:
+                continue
+            label = label.strip()
+            if len(label) < 2 or label[0] not in ("w", "b") or label[1].upper() not in "KQRBNP":
+                messagebox.showwarning(
+                    "mango", f"Etiqueta inválida: {label}. Usa wP, bN, etc.",
+                    parent=self.root)
+                continue
+            labelled[label] = tpl[key]
+
+        if not labelled:
+            self._state("learn cancelado: sin etiquetas")
+            return
+
+        self.templates = labelled
+        vision.save_json(TEMPLATES_PATH, labelled)
+        self.cfg["flipped"] = flipped
+        self.var_flip.set(flipped)
+        my_side = "b" if flipped else "w"
         self.cfg["my_color"] = my_side
         self.var_myside.set(my_side)
         self._save_cfg()
-        if self.overlay:
-            br = self.cfg.get("board_rect")
-            if br:
-                self.overlay.resize(tuple(br), best_flip)
-        self._state(f"learned {len(best_tpl)} pieces, flipped={best_flip}, you={my_side}")
-        debuglog.event("learn", templates=len(best_tpl), flipped=best_flip,
-                       my_color=my_side, side=best_side,
-                       unknown=best_unknown, instances=best_instances)
+        self._state(f"aprendidas {len(labelled)} piezas (modo libre), flipped={flipped}")
+        debuglog.event("learn_free", templates=len(labelled), flipped=flipped)
 
         self.prev_grid = None
         self.grid = None
@@ -1585,13 +1535,6 @@ class App:
                 debuglog.event("read_summary", unknown=unknown,
                                min_margin=round(self._last_min_margin, 3),
                                weak=weak)
-        # orientation check runs BEFORE the ok/invalid gate, because a mirrored
-        # start position is still a *legal* board and grid_ok cannot see it.
-        # A correctly oriented start position always has white on rows 6-7, so
-        # `side` must be "w"; "b" means the read is mirrored, whichever way the
-        # stored `flipped` points. With black, chess.com flips the board, and a
-        # stale setting made the app read the opponent's white pieces as its own
-        # and wait for the wrong turn for the whole game.
         side = vision.start_position_side(grid)
         if side == "b":
             new_flip = not flipped
@@ -1616,9 +1559,6 @@ class App:
                 )
 
         if not vision.grid_ok(grid):
-            # a transient misread must not wipe the current analysis/arrows:
-            # only reset the debounce candidate and report. the committed grid
-            # and engine lines stay until the next clean read overwrites them.
             self._bad_streak += 1
             self.candidate_grid = None
             self.candidate_count = 0
@@ -1637,25 +1577,27 @@ class App:
             return
 
         self._bad_streak = 0
-        # a board with many unreadable squares must not be analyzed: the FEN
-        # would be full of blocker pieces and the engine would return nothing,
-        # so the arrows would silently stop. better to say why.
         if unknown > 12:
             self._state(f"board unclear ({unknown} unk) — press learn pieces")
             if self.overlay:
                 self.overlay.clear()
             debuglog.event("too_many_unknown", unknown=unknown)
             return
+        # autocorrect turn: the side in check must be the side to move
+        try:
+            if vision.side_in_check(grid, "w") and self.turn != "w":
+                self.turn = "w"
+                debuglog.event("turn_corrected", to="w", reason="white_in_check")
+            elif vision.side_in_check(grid, "b") and self.turn != "b":
+                self.turn = "b"
+                debuglog.event("turn_corrected", to="b", reason="black_in_check")
+        except Exception:
+            pass
         prev_placement = (
             vision.grid_to_placement(self.grid) if self.grid is not None else None
         )
-        # a board change with unclassified squares is not trustworthy: a piece
-        # may be missing (engine would suggest moves through it) or a ghost may
-        # be present. refuse to commit until the read is clean.
         if prev_placement is not None and placement != prev_placement and unknown > 4:
             self._unclean_streak += 1
-            # escape hatch: never freeze on a permanently-noisy square; after
-            # ~8 consecutive unclean polls, force-commit (resync) anyway.
             if self._unclean_streak >= 8:
                 self._unclean_streak = 0
                 self.candidate_grid = None
@@ -1672,7 +1614,6 @@ class App:
             return
         self._unclean_streak = 0
         if self.grid is not None and placement == prev_placement:
-            # steady state: same board as last committed one
             self.candidate_grid = None
             self.candidate_count = 0
             self._update_meta()
@@ -1689,7 +1630,6 @@ class App:
             self._redraw()
             return
 
-        # board changed -> require 2 consecutive identical reads before committing
         if self.candidate_grid is None:
             self.candidate_grid = grid
             self.candidate_count = 1
@@ -1705,7 +1645,6 @@ class App:
             self._update_meta()
             return
 
-        # commit the change
         self.candidate_grid = None
         self.candidate_count = 0
         self._update_meta()
@@ -1738,8 +1677,6 @@ class App:
         self.prev_grid = self.grid
         self.grid = grid
         self._expect_change_at = 0.0
-        # the pick is keyed on the fen but the fen is recomputed below; drop it
-        # here so a move that changed the position always gets a fresh decision.
         self._clear_pending_play()
         fen = build_fen(grid, self.turn, self.castling, getattr(self, "_ep", "-"),
                         self.half, self.full, self._doubt)
@@ -1757,12 +1694,6 @@ class App:
     # ---- live loop
 
     def _resync(self, grid, reason: str = "no_match") -> None:
-        """commit an unexplained board change by trusting the screen.
-
-        instead of freezing on the old board when a move can't be matched,
-        adopt what the screen shows and re-derive the side to move from which
-        colors changed. the legality gate still keeps arrows honest.
-        """
         prev = self.grid
         self.turn = vision.infer_turn(prev, grid, self.turn)
         self.prev_grid = prev
@@ -1822,9 +1753,6 @@ class App:
         except Exception as exc:
             self._state(f"read error: {exc}")
         self._maybe_fix_drift()
-        # engine watchdog: if the process is gone, restart it; if it is alive
-        # but silent, kick it. the old watchdog only re-sent the analysis, so a
-        # dead engine stayed dead forever.
         if self.running and self.last_fen:
             if self.engine is None or not self.engine.alive():
                 if (not self._restart_scheduled
@@ -1838,24 +1766,22 @@ class App:
                 self.searching = False
                 debuglog.event("watchdog_kick")
                 self._analyze_current()
+        # humanized auto-move: decide once per position, think, then click.
+        # never let a humanize error kill the live loop.
+        try:
+            self._maybe_auto_play()
+        except Exception as exc:
+            debuglog.event("humanize_tick_error", error=str(exc))
         if self.overlay:
             self.overlay.show()
         self.root.after(int(self.cfg.get("poll_ms", 250)), self._tick)
 
     def _maybe_fix_drift(self) -> None:
-        """re-locate the board when reads look wrong, at most every 15 s.
-
-        the rect can drift because the page scrolled, the window was resized or
-        the user re-calibrated sloppily. a full re-locate on every poll would
-        be expensive (300 ms of pixel work per call) and would fight the
-        overlay, so it only runs while reads are actually failing.
-        """
         if not self.cfg.get("auto_align", True):
             return
         now = time.monotonic()
         if now - self._last_drift_check < 15.0:
             return
-        # only worth re-locating when the current rect is producing garbage
         if self._bad_streak < 2 and self._last_unknown <= 4:
             return
         self._last_drift_check = now
@@ -1888,9 +1814,6 @@ class App:
         rx = int(round(fx)) + gx
         ry = int(round(fy)) + gy
         rs = int(round(side))
-        # a drift worth fixing is small but real; a jump means the detector
-        # locked onto some other grid (a table, a chat column) and must be
-        # ignored, otherwise it would relocate the overlay off the board.
         if abs(rs - w) > max(8, w * 0.12):
             debuglog.event("drift_rejected", before=[x, y, w],
                            proposed=[rx, ry, rs])
@@ -1908,10 +1831,6 @@ class App:
         self._state("board recentred")
 
     def _maybe_start(self) -> None:
-        # a stale config can say "I play black" while the board is still read
-        # unflipped. chess.com shows your own pieces at the bottom, so those two
-        # settings must agree; with them out of sync the app reads the mirrored
-        # board and waits for the opponent's turn all game.
         if self.cfg.get("my_color") == "b" and not self.cfg.get("flipped"):
             self.cfg["flipped"] = True
             self.var_flip.set(True)
@@ -1964,13 +1883,6 @@ class App:
         return None
 
     def _human_candidates(self):
-        """legal (uci, cp) candidates for the humanizer, best first.
-
-        cp is from the mover's point of view: stockfish reports score relative
-        to the side to move, which is what `turn` is here. mates are mapped
-        onto +-MATE so the sorter ranks them last and the picker's mate lock
-        recognises them.
-        """
         ep = getattr(self, "_ep", "-")
         doubt = self._doubt
         out = []
@@ -1997,263 +1909,269 @@ class App:
             out.append((self.last_uci, 0))
         return out
 
-    def _human_ctx(self):
-        ctx = ctx_from_fen(self.last_fen, ply=2 * max(0, self.full - 1))
-        ctx["pieces"] = sum(1 for row in self.grid for p in row if p) if self.grid else 32
+    def _human_ctx(self) -> dict:
+        ctx = {
+            "ply": 0,
+            "move_number": 1,
+            "turn": self.turn,
+            "rating": self._rating(),
+        }
+        try:
+            parts = (self.last_fen or "").split()
+            if len(parts) >= 6:
+                ctx["turn"] = parts[1]
+                ctx["move_number"] = int(parts[5])
+                ctx["halfmove"] = int(parts[4])
+                ctx["ply"] = (int(parts[5]) - 1) * 2 + (0 if parts[1] == "w" else 1)
+        except Exception:
+            pass
         return ctx
 
-    def _play_human(self) -> None:
-        """same contract as _play_best, but the move and the delay are human.
+    def _human_uci(self) -> str | None:
+        """calcula la jugada humana (con errores posibles) sin ejecutarla.
 
-        the pick is made once per position (`_pending_play` keyed on the fen)
-        and then waited out. re-rolling every poll would click whatever came
-        due first and could drift onto a different move mid-think.
+        solo si es mi turno y humanize esta activo. devuelve el uci elegido
+        por el humanizer, que puede ser mejor, drift, softmax o blunder.
         """
-        if self.pending_fen:
-            return
-        rect = self.cfg.get("board_rect")
-        if not rect:
-            return
-        now = time.monotonic()
-
-        if self._pending_fen != self.last_fen or self._pending_play is None:
-            cands = self._human_candidates()
-            if not cands:
-                return
-            ctx = self._human_ctx()
-            uci, info = self.humanizer.pick(cands, ctx)
-            spread = cands[0][1] - cands[-1][1] if len(cands) > 1 else 0
-            think = self.humanizer.think_seconds(ctx, spread_cp=spread,
-                                                 forced=len(cands) == 1)
-            self._pending_play = {
-                "uci": uci, "due": now + think, "think": think,
-                "shown_left": None, "info": info,
-            }
-            self._pending_fen = self.last_fen
-            debuglog.event("humanize_pick", uci=uci, think_s=think,
-                           pool=len(cands), **info)
-            self._state(f"thinking {think:.0f}s")
-            return
-
-        pending = self._pending_play
-        if now < pending["due"]:
-            left = int(pending["due"] - now)
-            if left != pending.get("shown_left"):
-                pending["shown_left"] = left
-                self._state(f"thinking {left}s")
-            return
-        if self._expect_change_at > 0 and now < self._expect_change_at:
-            return
-
-        # keep the same move for a retry: re-deciding after a click that did
-        # not register could swap it for a different (worse) one mid-position.
-        self._pending_play = {
-            "uci": pending["uci"], "due": now + 2.5, "think": 2.5,
-            "shown_left": None, "info": pending["info"], "retry": True,
-        }
-        self._pending_fen = self.last_fen
-        self._fire_move(pending["uci"], rect)
-
-    def _fire_move(self, uci: str, rect) -> None:
-        if not uci or len(uci) < 4:
-            return
-        fr = uci[0:2]
-        to = uci[2:4]
-        promo = uci[4].lower() if len(uci) > 4 else None
-        fx, fy = square_screen_xy(fr, tuple(rect), bool(self.cfg.get("flipped")))
-        tx, ty = square_screen_xy(to, tuple(rect), bool(self.cfg.get("flipped")))
-        self._state(f"auto {format_move(uci)}")
-        debuglog.event("auto_click", uci=uci, retry=uci == self.last_auto_uci)
-        self.last_auto_uci = uci
-        self.last_auto_ts = time.monotonic()
-        self._expect_change_at = self.last_auto_ts + 2.0
-        threading.Thread(
-            target=self._send_click_move,
-            args=(fx, fy, tx, ty, to, promo, tuple(rect), bool(self.cfg.get("flipped"))),
-            daemon=True,
-        ).start()
-
-    def _play_best(self) -> None:
-        if self.pending_fen:
-            return
-        uci = self._best_uci()
-        if not uci or len(uci) < 4:
-            return
-        rect = self.cfg.get("board_rect")
-        if not rect:
-            return
-        now = time.monotonic()
-        retry = uci == self.last_auto_uci
-        if retry:
-            # never spam the same move while we are still waiting for the
-            # click's effect to appear on the board; if it never appears,
-            # the deadline passes and we retry once.
-            if self._expect_change_at > 0 and now < self._expect_change_at:
-                return
-        self.last_auto_uci = uci
-        self.last_auto_ts = now
-        self._expect_change_at = now + 2.0
-
-        fr = uci[0:2]
-        to = uci[2:4]
-        promo = uci[4].lower() if len(uci) > 4 else None
-        fx, fy = square_screen_xy(fr, tuple(rect), bool(self.cfg.get("flipped")))
-        tx, ty = square_screen_xy(to, tuple(rect), bool(self.cfg.get("flipped")))
-        self._state(f"auto {format_move(uci)}")
-        debuglog.event("auto_click", uci=uci, retry=retry)
-        threading.Thread(
-            target=self._send_click_move,
-            args=(fx, fy, tx, ty, to, promo, tuple(rect), bool(self.cfg.get("flipped"))),
-            daemon=True,
-        ).start()
-
-    def _send_click_move(self, fx, fy, tx, ty, to, promo, rect, flipped) -> None:
+        if not self._humanize_on():
+            return None
+        if self.cfg.get("only_my_turn", True) and self.cfg.get("my_color", "w") != self.turn:
+            return None
+        cands = self._human_candidates()
+        if not cands:
+            return None
+        ctx = self._human_ctx()
         try:
-            click_screen(fx, fy)
-            time.sleep(0.08)
-            click_screen(tx, ty)
-            if promo:
-                click_promotion(to, promo, rect, flipped)
-        except Exception as exc:
-            debuglog.event("auto_click_failed", error=str(exc))
-            self.root.after(0, lambda: self._state(f"auto failed: {exc}"))
+            parts = (self.last_fen or "").split()
+            ctx["ply"] = (int(parts[5]) - 1) * 2 + (0 if parts[1] == "w" else 1)
+        except Exception:
+            pass
+        uci, _info = self.humanizer.pick(cands, ctx)
+        self.humanizer._last_pick_info = _info
+        return uci
+
+    def _render_lines(self) -> None:
+        my_turn = not (self.cfg.get("only_my_turn", True) and self.turn != self.cfg.get("my_color", "w"))
+        best = self._best_uci() if my_turn else None
+        try:
+            human = self._human_uci() if my_turn else None
+        except Exception:
+            human = None
+        if best:
+            self.lbl_best.configure(text=f"best: {format_move(best)}")
+            if human and human != best:
+                self.lbl_best.configure(text=f"best: {format_move(best)}   humano: {format_move(human)}")
+            first = self.lines.get(1)
+            if first and first.get("score"):
+                self.lbl_eval.configure(text=format_score(first["score"], self.turn))
+        else:
+            self.lbl_best.configure(text="best: --")
+        self.lines_box.configure(state="normal")
+        self.lines_box.delete("1.0", "end")
+        if my_turn:
+            for key in sorted(self.lines):
+                entry = self.lines[key]
+                pv = entry.get("pv") or []
+                mv = format_move(pv[0] if pv else None)
+                sc = format_score(entry.get("score"), self.turn)
+                self.lines_box.insert("end", f"{key}. {mv:8} {sc}\n")
+            if human and human != best:
+                self.lines_box.insert("end", f"H. {format_move(human)}  (sugerencia humana, puede ser error)\n")
+        else:
+            self.lines_box.insert("end", "espera tu turno\n")
+        self.lines_box.configure(state="disabled")
+        self._update_meta()
+        self._redraw()
 
     def _redraw(self) -> None:
-        if not self.overlay:
+        if not self.overlay or not self.grid:
             return
-        if not self.cfg.get("show_arrows", True):
+        if self.cfg.get("only_my_turn", True) and self.turn != self.cfg.get("my_color", "w"):
             self.overlay.clear()
             return
+        best = self._best_uci()
+        try:
+            human = self._human_uci()
+        except Exception:
+            human = None
 
-        my = self.cfg.get("my_color", "w")
-        if self.cfg.get("only_my_turn", True) and self.turn != my:
-            self.overlay.clear()
-            return
-
-        moves = []
-        entries = [self.lines[k] for k in sorted(self.lines) if self.lines[k].get("pv")]
-        had_suggestions = bool(entries) or bool(self.last_uci)
-        if not had_suggestions:
-            if time.monotonic() - self._last_arrows_ts > 5.0:
-                self._last_arrows_ts = time.monotonic()
-                debuglog.event("arrows_none", turn=self.turn, my=my)
-        ep = getattr(self, "_ep", "-")
-        doubt = self._doubt
-        for entry in entries[: int(self.cfg.get("multipv", 2))]:
-            uci = entry["pv"][0]
-            if len(uci) >= 4 and move_legal_on_grid(
-                self.grid, uci[0:2], uci[2:4], self.turn, ep, doubt
-            ):
-                moves.append(uci)
-        if not moves and self.last_uci and len(self.last_uci) >= 4 and move_legal_on_grid(
-            self.grid, self.last_uci[0:2], self.last_uci[2:4], self.turn, ep, doubt
-        ):
-            moves = [self.last_uci]
-
-        if not moves:
-            self.overlay.clear()
-            if had_suggestions and self.last_fen != self._warned_fen:
-                self._warned_fen = self.last_fen
-                self._state("suggestions blocked by visible board — reset position?")
-                debuglog.event("arrows_blocked", fen=self.last_fen)
-            return
-
-        # coalesce redraws: the engine emits many shallow, unstable PVs early
-        # in a search; drawing all of them is what made arrows flicker. only
-        # redraw when the arrow set changed or >0.5s elapsed.
         now = time.monotonic()
-        if moves != self._prev_drawn or now - self._last_arrows_ts > 0.5:
-            self.overlay.draw(moves, None)
-            self.overlay.show()
-            self._prev_drawn = list(moves)
-            self._last_arrows_ts = now
-            debuglog.event("arrows_drawn", moves=moves)
+        show_human_arrow = False
+        if human and human != best:
+            if now < self._arrow_show_until:
+                show_human_arrow = True
+            elif self.humanizer.arrow_timing(int(now * 1000)):
+                # flecha visible 2.2-4.2s, luego desaparece por un rato
+                self._arrow_show_until = now + self.humanizer.rng.uniform(2.2, 4.2)
+                show_human_arrow = True
 
-        if self.cfg.get("auto_move") and self.turn == my and not self.searching:
-            if self._humanize_on():
-                self._play_human()
-            else:
-                self._play_best()
+        moves: list[str] = []
+        if best:
+            moves.append(best)
+        if show_human_arrow:
+            moves.append(human)
+        if moves:
+            self.overlay.draw(moves)
+        else:
+            self.overlay.clear()
 
     def _update_meta(self) -> None:
-        base = f"depth {self._last_depth} | {self.turn} to move | "
-        base += "flipped" if self.cfg.get("flipped") else "normal"
-        if self.candidate_count > 0 and self.running:
-            base += " | pending read…"
-        if self.running and self._last_unknown > 0:
-            base += f" | {self._last_unknown} unk"
-        if self.running and self._last_min_margin < 0.10:
-            base += " | weak"
-        if hasattr(self, "lbl_human"):
-            self.lbl_human.configure(text=self._human_status())
-        self.lbl_meta.configure(text=base)
+        parts = []
+        if self.grid:
+            pc = sum(1 for row in self.grid for p in row if p)
+            parts.append(f"piezas={pc}")
+        parts.append(f"d={int(self.cfg.get('depth', 14))}")
+        if self._humanize_on():
+            parts.append(f"hum={self._rating()}")
+        self.lbl_meta.configure(text=" | ".join(parts))
 
-    def _human_status(self) -> str:
-        """what the humanizer is doing right now, for the meta line."""
-        if not self._humanize_on():
-            return ""
-        p = self._pending_play
-        if not p:
-            return f"human {self._rating()}"
-        left = max(0, int(p["due"] - time.monotonic()))
-        return f"human {self._rating()} | {format_move(p['uci'])} in {left}s"
+    def _state(self, text: str) -> None:
+        try:
+            self.lbl_state.configure(text=text)
+        except Exception:
+            pass
 
     def _clear_pending_play(self) -> None:
-        """drop a decided-but-not-yet-played move.
-
-        called whenever the position or the player's side changes underneath
-        the pending pick: playing a move decided for a board that no longer
-        exists is the one way this path can click the wrong square.
-        """
         self._pending_play = None
         self._pending_fen = ""
 
-    def _render_lines(self) -> None:
-        entries = [self.lines[k] for k in sorted(self.lines) if self.lines[k].get("pv")]
-        best_uci = self._best_uci()
-        if not entries and not best_uci:
-            self._redraw()
+    def _maybe_auto_play(self) -> None:
+        if not self._humanize_on():
             return
-        if entries:
-            best = entries[0]
-            self.lbl_eval.configure(text=format_score(best.get("score"), self.turn))
-            self.lbl_best.configure(text=f"best: {format_move(best['pv'][0])}")
-            self._last_depth = best.get("depth", 0)
-            self._update_meta()
-            rows = []
-            for idx, entry in enumerate(entries[: int(self.cfg.get("multipv", 2))], 1):
-                pv = " ".join(format_move(m) for m in entry["pv"][:6])
-                rows.append(f"{idx}. {format_score(entry.get('score'), self.turn):>7}  {pv}")
-            self.lines_box.configure(state="normal")
-            self.lines_box.delete("1.0", "end")
-            self.lines_box.insert("1.0", "\n".join(rows))
-            self.lines_box.configure(state="disabled")
-        elif best_uci:
-            self.lbl_best.configure(text=f"best: {format_move(best_uci)}")
-        self._redraw()
-
-    def _state(self, text: str) -> None:
-        self.lbl_state.configure(text=text[:40])
-
-    def on_close(self) -> None:
-        self.running = False
-        if self.engine:
-            self.engine.quit()
-        if self.overlay:
+        if not self._auto_move_on():
+            return
+        if not self.last_fen or not self.grid:
+            return
+        fen = self.last_fen
+        if self._pending_play is None or self._pending_fen != fen:
+            candidates = self._human_candidates()
+            if not candidates:
+                return
+            ctx = self._human_ctx()
             try:
-                self.overlay.win.destroy()
+                parts = fen.split()
+                ctx["ply"] = (int(parts[5]) - 1) * 2 + (0 if parts[1] == "w" else 1)
             except Exception:
                 pass
-        self.root.destroy()
+            uci, info = self.humanizer.pick(candidates, ctx)
+            self._pending_play = {"uci": uci, "info": info}
+            self._pending_fen = fen
+            self.humanizer._last_pick_info = info
+            think = self.humanizer.think_seconds(ctx, spread_cp=self._eval_spread(),
+                                                 forced=(info.get("branch") in ("mate", "lost", "forced")))
+            self._pending_play["think"] = think
+            self._pending_play["ts"] = time.monotonic()
+            self._pending_play["done"] = False
+            self._state(f"thinking {think:.1f}s")
+            debuglog.event("human_pick", fen=fen, uci=uci, branch=info.get("branch"),
+                           loss=info.get("loss_cp"), think=think)
+            return
+
+        play = self._pending_play
+        if play["done"]:
+            return
+        if time.monotonic() - play["ts"] < play["think"]:
+            return
+        uci = play["uci"]
+        if len(uci) < 4:
+            self._complete_auto_play()
+            return
+        if not self.overlay:
+            self._complete_auto_play()
+            return
+        sq = min(self.overlay.rect[2], self.overlay.rect[3]) / 8.0
+        p0 = self.overlay._xy(uci[0:2])
+        p1 = self.overlay._xy(uci[2:4])
+        origin = (self.overlay.rect[0] + p0[0], self.overlay.rect[1] + p0[1])
+        dest = (self.overlay.rect[0] + p1[0], self.overlay.rect[1] + p1[1])
+        path = self.humanizer.mouse_path_with_timing(int(origin[0]), int(origin[1]),
+                                                     int(dest[0]), int(dest[1]))
+        if self.humanizer.rng.random() < 0.20:
+            path = self.humanizer.hesitation_path(
+                (self.overlay.rect[0] + self.overlay.rect[2] / 2,
+                 self.overlay.rect[1] + self.overlay.rect[3] / 2),
+                origin, dest, sq)
+        self._click_path(path, dest)
+        # promoción: si el UCI tiene 5 chars, clic en la pieza de promoción
+        if len(uci) == 5:
+            promo = uci[4]
+            click_promotion(uci[2:4], promo, self.overlay.rect, self.overlay.flipped)
+        play["done"] = True
+        self.last_auto_uci = uci
+        self.last_auto_ts = time.monotonic()
+        self._state(f"played {format_move(uci)}")
+        debuglog.event("human_play", uci=uci)
+
+    def _eval_spread(self) -> int:
+        vals = []
+        for e in self.lines.values():
+            s = e.get("score")
+            if s:
+                vals.append(int(s.get("val", 0)))
+        if len(vals) < 2:
+            return 0
+        return max(vals) - min(vals)
+
+    def _click_path(self, path: list, dest: tuple[int, int]) -> None:
+        if not path:
+            return
+        self._click_path_idx = 0
+        self._click_path_list = path
+        self._click_path_dest = dest
+        self._click_path_step()
+
+    def _click_path_step(self) -> None:
+        if not hasattr(self, "_click_path_idx"):
+            return
+        if self._click_path_idx >= len(self._click_path_list):
+            # finished moving, click destination
+            x, y = self._click_path_dest
+            click_screen(int(x), int(y))
+            play = self._pending_play
+            if play:
+                play["done"] = True
+            self.last_auto_uci = play["uci"] if play else ""
+            self.last_auto_ts = time.monotonic()
+            self._state(f"played {format_move(self.last_auto_uci)}")
+            debuglog.event("human_play", uci=self.last_auto_uci)
+            self._click_path_idx = None
+            return
+        pt = self._click_path_list[self._click_path_idx]
+        x, y = pt[0], pt[1]
+        if self._click_path_idx == 0:
+            click_screen(x, y)
+        else:
+            ctypes.windll.user32.SetCursorPos(int(x), int(y))
+        delay_ms = pt[2] if len(pt) > 2 else 12
+        self._click_path_idx += 1
+        self.root.after(max(1, delay_ms), self._click_path_step)
+
+    def _complete_auto_play(self) -> None:
+        play = self._pending_play
+        if play:
+            play["done"] = True
+        self._state("ready")
 
 
-def main() -> None:
-    vision.enable_dpi_awareness()
-    root = tk.Tk()
-    app = App(root)
-    root.protocol("WM_DELETE_WINDOW", app.on_close)
-    root.mainloop()
+DEFAULT_CONFIG = {
+    "board_rect": None,
+    "flipped": False,
+    "engine_path": "",
+    "depth": 14,
+    "multipv": 2,
+    "my_color": "w",
+    "only_my_turn": True,
+    "poll_ms": 250,
+    "show_arrows": True,
+    "auto_move": False,
+    "logging": True,
+    "auto_align": True,
+    "humanize": True,
+    "human_rating": 1800,
+}
 
 
 if __name__ == "__main__":
-    main()
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
