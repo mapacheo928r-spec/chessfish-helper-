@@ -782,7 +782,7 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("mango chess overlay")
-        root.geometry("390x480+40+40")
+        root.geometry("420x560+40+40")
         root.configure(bg="#171714")
         root.attributes("-topmost", True)
 
@@ -845,109 +845,245 @@ class App:
     # ---- ui
 
     def _build_ui(self) -> None:
-        bg, panel, fg = "#171714", "#1d1d19", "#eceae5"
-        muted, accent, border = "#999999", "#9fd39f", "#34342f"
-        mono = tkfont.Font(family="Consolas", size=9)
-        mono_b = tkfont.Font(family="Consolas", size=10, weight="bold")
+        self._build_ui_new()
 
-        head = tk.Frame(self.root, bg=panel, highlightbackground=border, highlightthickness=1)
-        head.pack(fill="x", padx=8, pady=(8, 6))
-        tk.Label(head, text="mango chess overlay", bg=panel, fg=accent, font=mono_b).pack(side="left", padx=10, pady=7)
-        self.lbl_state = tk.Label(head, text="idle", bg=panel, fg=muted, font=mono)
-        self.lbl_state.pack(side="right", padx=10)
+    def _build_ui_new(self) -> None:
+        pal = {
+            "bg": "#111014",
+            "surface": "#1a1720",
+            "surface2": "#221f2a",
+            "border": "#2e2a38",
+            "fg": "#e8e6ef",
+            "muted": "#8b8798",
+            "accent": "#4ecb8b",
+        }
+        pal["ui"] = tkfont.Font(family="Segoe UI", size=9)
+        pal["ui_b"] = tkfont.Font(family="Segoe UI", size=10, weight="bold")
+        pal["ui_sm"] = tkfont.Font(family="Segoe UI", size=8)
+        pal["mono"] = tkfont.Font(family="Consolas", size=9)
+        pal["mono_b"] = tkfont.Font(family="Consolas", size=10, weight="bold")
+        self._ui = pal
+        bg, surface, surface2 = pal["bg"], pal["surface"], pal["surface2"]
+        border, fg, muted, accent = pal["border"], pal["fg"], pal["muted"], pal["accent"]
 
-        self.lbl_eval = tk.Label(self.root, text="--", bg=bg, fg=fg,
-                                 font=tkfont.Font(family="Consolas", size=22, weight="bold"))
-        self.lbl_eval.pack(pady=(2, 0))
-        self.lbl_best = tk.Label(self.root, text="best: --", bg=bg, fg=accent, font=mono_b)
-        self.lbl_best.pack()
-        self.lbl_meta = tk.Label(self.root, text="calibrate the board, then learn pieces",
-                                 bg=bg, fg=muted, font=mono, wraplength=330, justify="center")
-        self.lbl_meta.pack(pady=(2, 6))
+        self.root.configure(bg=bg)
+        self.root.attributes("-alpha", 0.99)
 
-        self.lines_box = tk.Text(self.root, height=6, bg="#1b1b18", fg="#cfcfc7", relief="flat",
-                                 font=mono, wrap="word", padx=8, pady=6,
-                                 highlightbackground=border, highlightthickness=1)
-        self.lines_box.pack(fill="x", padx=8)
+        # ---------- header ----------
+        head = tk.Frame(self.root, bg=surface, highlightbackground=border, highlightthickness=1)
+        head.pack(fill="x", padx=12, pady=(12, 8))
+        tk.Label(head, text="\u25c6  Chess Fish Helper", bg=surface, fg=accent,
+                 font=pal["ui_b"]).pack(side="left", padx=14, pady=10)
+        self.lbl_state = tk.Label(head, text="idle", bg=surface, fg=muted, font=pal["ui_sm"])
+        self.lbl_state.pack(side="right", padx=14)
+
+        # ---------- eval card ----------
+        card = tk.Frame(self.root, bg=surface, highlightbackground=border, highlightthickness=1)
+        card.pack(fill="x", padx=12, pady=(0, 8))
+        self.lbl_eval = tk.Label(card, text="--", bg=surface, fg=fg,
+                                 font=tkfont.Font(family="Segoe UI Semibold", size=26))
+        self.lbl_eval.pack(pady=(12, 0))
+        self.lbl_best = tk.Label(card, text="best: --", bg=surface, fg=accent, font=pal["mono_b"])
+        self.lbl_best.pack(pady=(2, 2))
+        self.lbl_meta = tk.Label(card, text="calibrate the board, then learn pieces",
+                                 bg=surface, fg=muted, font=pal["ui_sm"],
+                                 wraplength=370, justify="center")
+        self.lbl_meta.pack(pady=(0, 12))
+
+        self.lines_box = tk.Text(self.root, height=6, bg=surface2, fg="#c9c6d4", relief="flat",
+                                 font=pal["mono"], wrap="word", padx=12, pady=8,
+                                 highlightbackground=border, highlightthickness=1,
+                                 insertbackground=fg, selectbackground=border)
+        self.lines_box.pack(fill="x", padx=12)
         self.lines_box.configure(state="disabled")
 
+        # ---------- engine ----------
         eng = tk.Frame(self.root, bg=bg)
-        eng.pack(fill="x", padx=8, pady=(6, 0))
-        self.entry_engine = tk.Entry(eng, bg="#111110", fg=fg, insertbackground=fg,
-                                     relief="flat", font=mono, highlightbackground=border,
-                                     highlightthickness=1)
-        self.entry_engine.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 5))
+        eng.pack(fill="x", padx=12, pady=(10, 0))
+        self.entry_engine = tk.Entry(eng, bg=surface2, fg=fg, insertbackground=fg,
+                                     relief="flat", font=pal["ui"],
+                                     highlightbackground=border, highlightthickness=1,
+                                     highlightcolor=accent, bd=0)
+        self.entry_engine.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 6))
         self.entry_engine.insert(0, self.cfg.get("engine_path", ""))
-        tk.Button(eng, text="...", command=self._pick_engine, bg="#23231f", fg=fg,
-                  relief="flat", font=mono, width=3).pack(side="left", padx=(0, 5))
-        tk.Button(eng, text="start", command=self._start_engine, bg="#263326", fg="#dff0df",
-                  relief="flat", font=mono, width=6).pack(side="left")
+        b = self._mkbtn(eng, "\u2026", self._pick_engine, "ghost", width=3)
+        b.pack(side="left", padx=(0, 6))
+        b = self._mkbtn(eng, "start", self._start_engine, "accent", width=7)
+        b.pack(side="left")
 
+        # ---------- board actions ----------
         row1 = tk.Frame(self.root, bg=bg)
-        row1.pack(fill="x", padx=8, pady=(6, 0))
-        tk.Button(row1, text="calibrate", command=self._calibrate, bg="#23231f", fg=fg,
-                  relief="flat", font=mono).pack(side="left", expand=True, fill="x", padx=(0, 4))
-        self.btn_auto = tk.Button(row1, text="auto", command=self._autocalibrate, bg="#23231f", fg=fg,
-                  relief="flat", font=mono)
-        self.btn_auto.pack(side="left", expand=True, fill="x", padx=(0, 4))
-        tk.Button(row1, text="learn pieces", command=self._learn, bg="#23231f", fg=fg,
-                  relief="flat", font=mono).pack(side="left", expand=True, fill="x", padx=(0, 4))
-        tk.Button(row1, text="scan once", command=self._scan_once, bg="#23231f", fg=fg,
-                  relief="flat", font=mono).pack(side="left", expand=True, fill="x")
+        row1.pack(fill="x", padx=12, pady=(8, 0))
+        b = self._mkbtn(row1, "calibrate", self._calibrate)
+        b.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        self.btn_auto = self._mkbtn(row1, "auto", self._autocalibrate)
+        self.btn_auto.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        b = self._mkbtn(row1, "learn pieces", self._learn)
+        b.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        b = self._mkbtn(row1, "scan once", self._scan_once)
+        b.pack(side="left", expand=True, fill="x")
 
+        # ---------- live / reset ----------
         row2 = tk.Frame(self.root, bg=bg)
-        row2.pack(fill="x", padx=8, pady=(5, 0))
-        self.btn_live = tk.Button(row2, text="start live", command=self._toggle_live,
-                                  bg="#263326", fg="#dff0df", relief="flat", font=mono)
-        self.btn_live.pack(side="left", expand=True, fill="x", padx=(0, 4))
-        tk.Button(row2, text="reset position", command=self._reset, bg="#23231f", fg=fg,
-                  relief="flat", font=mono).pack(side="left", expand=True, fill="x", padx=(0, 4))
-        tk.Button(row2, text="log", command=self._open_log, bg="#23231f", fg=fg,
-                  relief="flat", font=mono).pack(side="left", expand=True, fill="x")
+        row2.pack(fill="x", padx=12, pady=(7, 0))
+        self.btn_live = self._mkbtn(row2, "start live", self._toggle_live, "go")
+        self.btn_live.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        b = self._mkbtn(row2, "reset", self._reset)
+        b.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        b = self._mkbtn(row2, "logs", self._open_log)
+        b.pack(side="left", expand=True, fill="x")
 
-        row3 = tk.Frame(self.root, bg=bg)
-        row3.pack(fill="x", padx=8, pady=(5, 0))
+        # ---------- options panel ----------
         self.var_flip = tk.BooleanVar(value=bool(self.cfg.get("flipped")))
         self.var_arrows = tk.BooleanVar(value=bool(self.cfg.get("show_arrows", True)))
         self.var_myturn = tk.BooleanVar(value=bool(self.cfg.get("only_my_turn", True)))
         self.var_auto = tk.BooleanVar(value=bool(self.cfg.get("auto_move", False)))
         self.var_myside = tk.StringVar(value=self.cfg.get("my_color", "w"))
-        tk.Checkbutton(row3, text="flipped", variable=self.var_flip, command=self._on_flip,
-                       bg=bg, fg=fg, selectcolor="#23231f", activebackground=bg,
-                       activeforeground=fg, font=mono, bd=0, highlightthickness=0
-                       ).pack(side="left")
-        tk.Checkbutton(row3, text="arrows", variable=self.var_arrows, command=self._save_cfg,
-                       bg=bg, fg=fg, selectcolor="#23231f", activebackground=bg,
-                       activeforeground=fg, font=mono, bd=0, highlightthickness=0
-                       ).pack(side="left", padx=(6, 0))
-        tk.Checkbutton(row3, text="my turn", variable=self.var_myturn, command=self._save_cfg,
-                       bg=bg, fg=fg, selectcolor="#23231f", activebackground=bg,
-                       activeforeground=fg, font=mono, bd=0, highlightthickness=0
-                       ).pack(side="left", padx=(6, 0))
-        tk.Checkbutton(row3, text="auto", variable=self.var_auto, command=self._save_cfg,
-                       bg=bg, fg=fg, selectcolor="#23231f", activebackground=bg,
-                       activeforeground=fg, font=mono, bd=0, highlightthickness=0
-                       ).pack(side="left", padx=(6, 0))
-        tk.OptionMenu(row3, self.var_myside, "w", "b", command=lambda _: self._on_myside()).pack(side="left", padx=(4, 0))
-        self.var_depth = tk.StringVar(value=str(self.cfg.get("depth", 14)))
-        tk.Label(row3, text="depth", bg=bg, fg=muted, font=mono).pack(side="left", padx=(8, 2))
-        tk.OptionMenu(row3, self.var_depth, "10", "12", "14", "16", "18", "20",
-                      command=lambda _: self._on_depth()).pack(side="left")
-
-        row4 = tk.Frame(self.root, bg=bg)
-        row4.pack(fill="x", padx=8, pady=(5, 8))
         self.var_human = tk.BooleanVar(value=bool(self.cfg.get("humanize", False)))
         self.var_rating = tk.StringVar(value=str(self.cfg.get("human_rating", 1800)))
-        tk.Checkbutton(row4, text="human", variable=self.var_human, command=self._on_human,
-                       bg=bg, fg=fg, selectcolor="#23231f", activebackground=bg,
-                       activeforeground=fg, font=mono, bd=0, highlightthickness=0
-                       ).pack(side="left")
-        tk.Label(row4, text="rating", bg=bg, fg=muted, font=mono).pack(side="left", padx=(8, 2))
-        tk.OptionMenu(row4, self.var_rating, "1200", "1500", "1800", "2000", "2200", "2400", "2600", "2800", "3000", "3200", "3500",
-                      command=lambda _: self._on_human()).pack(side="left")
-        self.lbl_human = tk.Label(row4, text="", bg=bg, fg=muted, font=mono)
-        self.lbl_human.pack(side="left", padx=(8, 0))
-        tk.Label(row4, text="fuerza bruta: desactiva 'human' para motor puro", bg=bg, fg="#9fd39f", font=("Consolas", 8)).pack(side="left", padx=(8, 0))
+        self.var_depth = tk.StringVar(value=str(self.cfg.get("depth", 14)))
+
+        def _styled_menu(parent, var, values, cmd):
+            mb = tk.Menubutton(parent, textvariable=var, bg=surface2, fg=fg,
+                               activebackground="#332e40", activeforeground=fg,
+                               relief="flat", font=pal["ui"], bd=0,
+                               highlightthickness=1, highlightbackground=border,
+                               cursor="hand2", width=6, anchor="center", indicatoron=False)
+            menu = tk.Menu(mb, tearoff=0, bg=surface2, fg=fg, relief="flat", bd=0,
+                           activebackground="#332e40", activeforeground=fg,
+                           font=pal["ui"])
+            for v in values:
+                menu.add_radiobutton(label=v, variable=var, value=v, command=cmd)
+            mb.configure(menu=menu)
+            return mb
+
+        self._styled_menu = _styled_menu
+
+        opt = tk.Frame(self.root, bg=surface, highlightbackground=border, highlightthickness=1)
+        opt.pack(fill="x", padx=12, pady=(0, 8))
+        opt_in = tk.Frame(opt, bg=surface)
+        opt_in.pack(fill="x", padx=14, pady=11)
+        self._mkswitch(opt_in, "flipped", self.var_flip, self._on_flip).pack(side="left")
+        self._mkswitch(opt_in, "arrows", self.var_arrows, self._save_cfg).pack(side="left", padx=(16, 0))
+        self._mkswitch(opt_in, "my turn", self.var_myturn, self._save_cfg).pack(side="left", padx=(16, 0))
+        self._mkswitch(opt_in, "auto", self.var_auto, self._save_cfg).pack(side="left", padx=(16, 0))
+
+        opt2 = tk.Frame(self.root, bg=surface, highlightbackground=border, highlightthickness=1)
+        opt2.pack(fill="x", padx=12, pady=(0, 10))
+        opt2_in = tk.Frame(opt2, bg=surface)
+        opt2_in.pack(fill="x", padx=14, pady=11)
+        self._mkswitch(opt2_in, "human", self.var_human, self._on_human).pack(side="left")
+        tk.Label(opt2_in, text="rating", bg=surface, fg=muted,
+                 font=pal["ui_sm"]).pack(side="left", padx=(18, 6))
+        _styled_menu(opt2_in, self.var_rating,
+                     ["1200", "1500", "1800", "2000", "2200", "2400",
+                      "2600", "2800", "3000", "3200", "3500"],
+                     lambda: self._on_human()).pack(side="left")
+        tk.Label(opt2_in, text="depth", bg=surface, fg=muted,
+                 font=pal["ui_sm"]).pack(side="left", padx=(16, 6))
+        _styled_menu(opt2_in, self.var_depth,
+                     ["10", "12", "14", "16", "18", "20"],
+                     lambda: self._on_depth()).pack(side="left")
+        tk.Label(opt2_in, text="side", bg=surface, fg=muted,
+                 font=pal["ui_sm"]).pack(side="left", padx=(16, 6))
+        _styled_menu(opt2_in, self.var_myside, ["w", "b"],
+                     lambda: self._on_myside()).pack(side="left")
+
+        hint = tk.Frame(self.root, bg=bg)
+        hint.pack(fill="x", padx=12, pady=(0, 0))
+        self.lbl_human = tk.Label(hint, text="", bg=bg, fg=muted, font=pal["ui_sm"])
+        self.lbl_human.pack(side="left")
+        tk.Label(hint, text="brute force = turn off 'human'", bg=bg, fg=accent,
+                 font=pal["ui_sm"]).pack(side="right")
+
+        tip = tk.Frame(self.root, bg=bg)
+        tip.pack(fill="x", padx=12, pady=(8, 12))
+        tk.Label(tip, text="auto  \u2192  learn pieces  \u2192  start live", bg=bg, fg="#4a4655",
+                 font=pal["ui_sm"]).pack(anchor="center")
+
+    # ---- ui helpers
+
+    def _mkbtn(self, parent, text, cmd, kind="ghost", **kw):
+        pal = self._ui
+        styles = {
+            "ghost":  (pal["surface2"], pal["fg"], "#332e40"),
+            "accent": ("#1f7a52", "#eafff4", "#2a9a6a"),
+            "go":     ("#1f7a52", "#eafff4", "#2a9a6a"),
+            "stop":   ("#7a2f38", "#ffe6e9", "#a03a46"),
+            "danger": ("#7a2f38", "#ffe6e9", "#a03a46"),
+        }
+        base_bg, base_fg, hov = styles.get(kind, styles["ghost"])
+        b = tk.Button(parent, text=text, command=cmd, bg=base_bg, fg=base_fg,
+                      activebackground=hov, activeforeground=base_fg,
+                      relief="flat", font=pal["ui"], cursor="hand2",
+                      highlightthickness=1, highlightbackground=pal["border"],
+                      highlightcolor=pal["border"], bd=0, **kw)
+        b._base_bg, b._base_fg, b._hov = base_bg, base_fg, hov
+        b._active = False
+        b.bind("<Enter>", lambda _e: b.configure(bg=b._hov))
+        b.bind("<Leave>", lambda _e: b.configure(bg=b._base_bg))
+        return b
+
+    def _btn_set_kind(self, btn, kind):
+        styles = {
+            "ghost":  (self._ui["surface2"], self._ui["fg"], "#332e40"),
+            "accent": ("#1f7a52", "#eafff4", "#2a9a6a"),
+            "go":     ("#1f7a52", "#eafff4", "#2a9a6a"),
+            "stop":   ("#7a2f38", "#ffe6e9", "#a03a46"),
+            "danger": ("#7a2f38", "#ffe6e9", "#a03a46"),
+        }
+        base_bg, base_fg, hov = styles.get(kind, styles["ghost"])
+        btn._base_bg, btn._base_fg, btn._hov = base_bg, base_fg, hov
+        btn.configure(bg=base_bg, fg=base_fg, activebackground=hov,
+                      activeforeground=base_fg)
+
+    def _btn_set_enabled(self, btn, on):
+        if on:
+            btn.configure(state="normal", cursor="hand2",
+                          bg=btn._base_bg, fg=btn._base_fg)
+        else:
+            btn.configure(state="disabled", cursor="arrow",
+                          bg="#191620", fg="#5a5566")
+
+    def _mkswitch(self, parent, text, var, cmd):
+        pal = self._ui
+        wrap = tk.Frame(parent, bg=pal["bg"])
+        cv = tk.Canvas(wrap, width=34, height=17, bg=pal["bg"],
+                       highlightthickness=0, bd=0, cursor="hand2")
+        cv.pack(side="left")
+        tk.Label(wrap, text=text, bg=pal["bg"], fg=pal["fg"],
+                 font=pal["ui"], cursor="hand2").pack(side="left", padx=(7, 0))
+
+        t0, t1 = 3, 14
+
+        def draw(*_a):
+            cv.delete("all")
+            on = bool(var.get())
+            track = pal["accent"] if on else "#3b3547"
+            cv.create_oval(2, t0, 16, t1, fill=track, outline=track)
+            cv.create_oval(18, t0, 32, t1, fill=track, outline=track)
+            cv.create_rectangle(9, t0, 25, t1, fill=track, outline=track)
+            kx = 24 if on else 10
+            cv.create_oval(kx - 5.5, t0 + 2.2, kx + 5.5, t1 - 2.2,
+                           fill="#ffffff" if on else "#a8a3b6", outline="")
+
+        def toggle(_e=None):
+            var.set(not var.get())
+            try:
+                cmd()
+            finally:
+                draw()
+
+        for w in (cv, wrap):
+            w.bind("<Button-1>", toggle)
+        for child in wrap.winfo_children():
+            child.bind("<Button-1>", toggle)
+        try:
+            var.trace_add("write", draw)
+        except Exception:
+            pass
+        draw()
+        return wrap
 
     # ---- config
 
@@ -1202,7 +1338,7 @@ class App:
         if self._autocalibrate_running:
             return
         self._autocalibrate_running = True
-        self.btn_auto.configure(state="disabled")
+        self.btn_auto.configure(state="disabled", cursor="arrow", bg="#191620", fg="#5a5566")
         self._state("looking for the board")
 
         def worker():
@@ -1220,7 +1356,7 @@ class App:
 
     def _autocalibrate_done(self, found, gx, gy):
         self._autocalibrate_running = False
-        self.btn_auto.configure(state="normal")
+        self.btn_auto.configure(state="normal", cursor="hand2", bg=self.btn_auto._base_bg, fg=self.btn_auto._base_fg)
         if not found:
             self._state("no board found — open the board and retry")
             debuglog.event("autocalibrate_failed", w=gx and gw or 0, h=gh)
@@ -1724,7 +1860,9 @@ class App:
     def _toggle_live(self) -> None:
         if self.running:
             self.running = False
-            self.btn_live.configure(text="start live", bg="#263326", fg="#dff0df")
+            self.btn_live.configure(text="start live")
+            self._btn_set_kind(self.btn_live, "go")
+            self.btn_live.configure(state="normal", cursor="hand2")
             self._state("stopped")
             if self.overlay:
                 self.overlay.clear()
@@ -1740,7 +1878,9 @@ class App:
             return
         self._bad_streak = 0
         self.running = True
-        self.btn_live.configure(text="stop live", bg="#3a2323", fg="#ffd0d0")
+        self.btn_live.configure(text="stop live")
+        self._btn_set_kind(self.btn_live, "stop")
+        self.btn_live.configure(state="normal", cursor="hand2")
         self._state("live")
         self._read_once()
         self._tick()
